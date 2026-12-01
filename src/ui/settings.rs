@@ -1465,6 +1465,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     (PlayerBarVis::Off, gettext(locale, "Off")),
                     (PlayerBarVis::Spectrum, gettext(locale, "Spectrum")),
                     (PlayerBarVis::Waveform, gettext(locale, "Waveform")),
+                    (PlayerBarVis::Vellum, "Vellum".into()),
+                    (PlayerBarVis::Occultation, "Occultation".into()),
+                    (PlayerBarVis::LongExposure, "Long Exposure".into()),
                 ];
                 let choice_gap = 6.0;
                 let choices_width = choices

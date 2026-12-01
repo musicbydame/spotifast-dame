@@ -87,16 +87,22 @@ pub enum PlayerBarVis {
     Off,
     Spectrum,
     Waveform,
+    Vellum,
+    Occultation,
+    #[serde(rename = "long_exposure")]
+    LongExposure,
 }
 
 impl PlayerBarVis {
-    /// The mode a click on the player bar moves to: spectrum, waveform,
-    /// then off, as Winamp's visualizer cycles.
+    /// Next mode in the player bar’s click cycle.
     pub fn next(self) -> Self {
         match self {
             Self::Off => Self::Spectrum,
             Self::Spectrum => Self::Waveform,
-            Self::Waveform => Self::Off,
+            Self::Waveform => Self::Vellum,
+            Self::Vellum => Self::Occultation,
+            Self::Occultation => Self::LongExposure,
+            Self::LongExposure => Self::Off,
         }
     }
 }
@@ -1534,7 +1540,13 @@ mod tests {
         let json = serde_json::to_string(&disabled).unwrap();
         let restored: Settings = serde_json::from_str(&json).unwrap();
         assert!(!restored.player_bar_vis_click);
-        for mode in [PlayerBarVis::Spectrum, PlayerBarVis::Waveform] {
+        for mode in [
+            PlayerBarVis::Spectrum,
+            PlayerBarVis::Waveform,
+            PlayerBarVis::Vellum,
+            PlayerBarVis::Occultation,
+            PlayerBarVis::LongExposure,
+        ] {
             let settings = Settings {
                 player_bar_vis: mode,
                 ..Settings::default()
@@ -1547,7 +1559,10 @@ mod tests {
         assert_eq!(spectrum.player_bar_vis, PlayerBarVis::Spectrum);
         assert_eq!(PlayerBarVis::Off.next(), PlayerBarVis::Spectrum);
         assert_eq!(PlayerBarVis::Spectrum.next(), PlayerBarVis::Waveform);
-        assert_eq!(PlayerBarVis::Waveform.next(), PlayerBarVis::Off);
+        assert_eq!(PlayerBarVis::Waveform.next(), PlayerBarVis::Vellum);
+        assert_eq!(PlayerBarVis::Vellum.next(), PlayerBarVis::Occultation);
+        assert_eq!(PlayerBarVis::Occultation.next(), PlayerBarVis::LongExposure);
+        assert_eq!(PlayerBarVis::LongExposure.next(), PlayerBarVis::Off);
     }
 
     #[test]

@@ -523,14 +523,15 @@ song, wherever the row sits.
 **Player bar visualizer** in **Settings > Appearance** shows the song moving
 behind the player bar's controls: **Spectrum** draws glowing bars from bass
 to treble with peaks that hang and fall, and **Waveform** draws the sound's
-wave as a glowing line. The built-in Dame themes sweep from purple through
-pink to orange. In custom themes, both use the palette’s accent when
+wave as a glowing line. **Vellum** layers translucent washes, **Occultation** lights the edge of the signal, and **Long Exposure** leaves a trail of earlier readings. The built-in Dame themes sweep from purple through
+pink to orange; Vellum, Occultation and Long Exposure keep that gradient in
+every theme. In custom themes, Spectrum and Waveform use the palette’s accent when
 **Colour from album art** is off. With it on, they sweep across up
 to four colours read from the cover, with hues first and greys after. The
 visualizer follows the equalizer and moves only while the song plays on this
 computer. The volume does not affect it. It is off by default. Clicking the player
 bar's empty space switches it, as Winamp's visualizer did: off, then
-Spectrum, then Waveform, then off again. **Frame rate** in **Settings >
+Spectrum, Waveform, Vellum, Occultation, Long Exposure, then off again. **Frame rate** in **Settings >
 Appearance** sets how often it and the mini player's analyser draw: 30, 60
 (the default), the rate of the screen showing the window, or Uncapped,
 which follows the display. They draw at half that rate while Spotifast's

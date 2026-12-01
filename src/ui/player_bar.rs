@@ -158,6 +158,22 @@ fn visualizer(app: &mut App, ui: &egui::Ui, rect: Rect, now: Option<&NowPlaying>
             spectrum(&painter, rect, &levels, &peaks, &colours, strength);
             sounding || !app.player_bar_analyser.settled()
         }
+        PlayerBarVis::Vellum | PlayerBarVis::Occultation | PlayerBarVis::LongExposure => {
+            if sounding {
+                // These modes keep the Dame gradient whatever palette or cover is showing.
+                let theme_palette = if dark {
+                    theme::Palette::dark()
+                } else {
+                    theme::Palette::light()
+                };
+                let dame = theme_palette
+                    .sunset()
+                    .expect("built-in palettes carry the Dame gradient");
+                let samples = app.winamp.tap.window(4096, app.visualizer_lag());
+                exposure(&painter, rect, &samples, &dame, strength, mode);
+            }
+            sounding
+        }
         PlayerBarVis::Waveform => {
             if !sounding {
                 return false;
@@ -391,6 +407,65 @@ fn waveform(
     for (width, alpha) in WAVE_LAYERS {
         stroke(1.0, width, alpha);
     }
+}
+
+/// Overlapping windows of the same signal leave progressively older impressions.
+fn exposure(
+    painter: &egui::Painter,
+    rect: Rect,
+    samples: &[f32],
+    colours: &[Color32],
+    strength: f32,
+    mode: crate::settings::PlayerBarVis,
+) {
+    use crate::settings::PlayerBarVis;
+    let layers = match mode {
+        PlayerBarVis::Vellum => 3,
+        PlayerBarVis::Occultation => 1,
+        _ => 5,
+    };
+    // Sum each block once; neighbouring points and older traces share most samples.
+    let power: Vec<f32> = samples
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|block| block.iter().map(|v| v * v).sum::<f32>() / 256.0)
+        .collect();
+    let mut mesh = egui::Mesh::default();
+    for layer in 0..layers {
+        let start = power.len() - 128 - (layers - 1 - layer) * 32;
+        let mut previous = 0.0;
+        for (index, window) in power[start..start + 128].windows(16).enumerate() {
+            let x = index as f32 / 112.0;
+            let energy = window.iter().sum::<f32>().sqrt();
+            let height = (energy * 2.4).min(1.0) * (std::f32::consts::PI * x).sin().max(0.0);
+            let colour = swept(colours, x);
+            let point = pos2(
+                rect.left() + rect.width() * x,
+                rect.bottom() - height * rect.height() * 0.88,
+            );
+            let (depth, alpha) = match mode {
+                PlayerBarVis::Vellum => (rect.bottom() - point.y, 0.24),
+                PlayerBarVis::Occultation => (
+                    2.0 + height * 9.0,
+                    0.26 + (height - previous).max(0.0) * 5.0,
+                ),
+                _ => (
+                    if layer == layers - 1 { 2.5 } else { 1.5 },
+                    0.10 + 0.48 * (layer as f32 / 4.0).powi(3),
+                ),
+            };
+            previous = height;
+            let base = mesh.vertices.len() as u32;
+            mesh.colored_vertex(point, colour.gamma_multiply((alpha * strength).min(1.0)));
+            mesh.colored_vertex(point + vec2(0.0, depth), Color32::TRANSPARENT);
+            if index > 0 {
+                mesh.add_triangle(base - 2, base, base - 1);
+                mesh.add_triangle(base - 1, base, base + 1);
+            }
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// Ease the final fill's RGB. Untinted custom panels keep their alpha while
