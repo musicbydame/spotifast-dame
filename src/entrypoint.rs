@@ -1593,8 +1593,11 @@ impl eframe::App for Shell {
         false
     }
 
-    #[cfg(feature = "demo")]
+    #[cfg(any(target_os = "macos", feature = "demo"))]
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(target_os = "macos")]
+        unsmoothed_trackpad(&mut raw_input.events);
+        #[cfg(feature = "demo")]
         if let Some(drag) = self.drag.as_mut() {
             // The script owns the pointer: drop whatever the real one did.
             raw_input.events.retain(|event| {
@@ -1658,9 +1661,85 @@ fn app_icon() -> egui::IconData {
     }
 }
 
+/// egui eases a scroll step of 8 points or more over a tenth of a second,
+/// for mouse wheels that jump, so a fast trackpad swipe trails the fingers.
+/// macOS reports a wheel in lines and a trackpad in points, so a trackpad
+/// step is split below that size and egui applies it at once.
+#[cfg(any(target_os = "macos", test))]
+fn unsmoothed_trackpad(events: &mut Vec<egui::Event>) {
+    const UNSMOOTHED: f32 = 7.5;
+    if !events.iter().any(|event| {
+        matches!(event, egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. }
+            if delta.length() >= UNSMOOTHED)
+    }) {
+        return;
+    }
+    *events = std::mem::take(events)
+        .into_iter()
+        .flat_map(|event| match event {
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                modifiers,
+                phase,
+            } if delta.length() >= UNSMOOTHED => {
+                let pieces = (delta.length() / UNSMOOTHED).ceil() as usize;
+                vec![
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: delta / pieces as f32,
+                        modifiers,
+                        phase,
+                    };
+                    pieces
+                ]
+            }
+            event => vec![event],
+        })
+        .collect();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fast trackpad swipe reaches egui in steps it applies at once, the
+    /// same distance in all; a mouse wheel's lines keep egui's easing.
+    #[test]
+    fn trackpad_swipes_skip_egui_scroll_easing() {
+        let wheel = |unit, y: f32| egui::Event::MouseWheel {
+            unit,
+            delta: egui::vec2(0.0, y),
+            modifiers: Default::default(),
+            phase: egui::TouchPhase::Move,
+        };
+        let mut events = vec![
+            wheel(egui::MouseWheelUnit::Point, -40.0),
+            wheel(egui::MouseWheelUnit::Point, 3.0),
+            wheel(egui::MouseWheelUnit::Line, -3.0),
+        ];
+        unsmoothed_trackpad(&mut events);
+        let points: Vec<f32> = events
+            .iter()
+            .filter_map(|event| match event {
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    ..
+                } => Some(delta.y),
+                _ => None,
+            })
+            .collect();
+        assert!(points.iter().all(|y| y.abs() < 8.0), "{points:?}");
+        assert!((points.iter().sum::<f32>() + 37.0).abs() < 1e-3);
+        assert!(matches!(
+            events.last(),
+            Some(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                ..
+            })
+        ));
+    }
 
     /// An update installed at start relaunches with this launch's link and
     /// options, and no `--` that would hide the receipt flag the helper adds.
