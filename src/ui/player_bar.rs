@@ -159,20 +159,49 @@ fn visualizer(app: &mut App, ui: &egui::Ui, rect: Rect, now: Option<&NowPlaying>
             sounding || !app.player_bar_analyser.settled()
         }
         PlayerBarVis::Vellum | PlayerBarVis::Occultation | PlayerBarVis::LongExposure => {
-            if sounding {
-                // These modes keep the Dame gradient whatever palette or cover is showing.
-                let theme_palette = if dark {
-                    theme::Palette::dark()
-                } else {
-                    theme::Palette::light()
-                };
-                let dame = theme_palette
-                    .sunset()
-                    .expect("built-in palettes carry the Dame gradient");
-                let samples = app.winamp.tap.window(4096, app.visualizer_lag());
-                exposure(&painter, rect, &samples, &dame, strength, mode);
+            let fading = ui.ctx().data(|data| {
+                data.get_temp::<Exposure>(egui::Id::new(EXPOSURE_ID))
+                    .is_some_and(|state| state.fading())
+            });
+            if !sounding && app.player_bar_analyser.settled() && !fading {
+                return false;
             }
-            sounding
+            // The same smoothed, clock-timed spectrum the bars ride, so these
+            // fall at Winamp's rate at any frame rate instead of jittering.
+            let samples = if sounding {
+                app.winamp
+                    .tap
+                    .window(vis::WIDE_SAMPLES, app.visualizer_lag())
+            } else {
+                Vec::new()
+            };
+            let now = std::time::Instant::now();
+            let levels = app.player_bar_analyser.step(&samples, now);
+            let peaks = app.player_bar_analyser.peaks();
+            // These modes keep the Dame gradient whatever palette or cover is showing.
+            let theme_palette = if dark {
+                theme::Palette::dark()
+            } else {
+                theme::Palette::light()
+            };
+            // Kept to the same brightness band as the spectrum's, so the
+            // words over it stay readable.
+            let dame = theme_palette
+                .sunset()
+                .expect("built-in palettes carry the Dame gradient")
+                .map(|colour| within_brightness(colour, dark));
+            let fading = exposure(
+                ui.ctx(),
+                &painter,
+                rect,
+                &levels,
+                &peaks,
+                &dame,
+                strength,
+                mode,
+                now,
+            );
+            sounding || !app.player_bar_analyser.settled() || fading
         }
         PlayerBarVis::Waveform => {
             if !sounding {
@@ -409,63 +438,329 @@ fn waveform(
     }
 }
 
-/// Overlapping windows of the same signal leave progressively older impressions.
-fn exposure(
-    painter: &egui::Painter,
-    rect: Rect,
-    samples: &[f32],
-    colours: &[Color32],
-    strength: f32,
-    mode: crate::settings::PlayerBarVis,
+/// How many earlier contours Long Exposure keeps, and how often it takes one.
+const TRAILS: usize = 9;
+/// Every third of Winamp's sixtieth-of-a-second steps, whatever the frame rate.
+const TRAIL_EVERY: std::time::Duration = crate::vis::STEP.saturating_mul(3);
+
+const EXPOSURE_ID: &str = "player-bar-exposure";
+/// How long a band's afterglow takes to fade to a third, in seconds.
+const AFTERGLOW_SECONDS: f32 = 0.55;
+const AFTERGLOW_ALPHA: f32 = 0.16;
+/// A flash on each bass hit: how long it takes to fade to a third, how much
+/// brighter it makes everything at its height, and the least time between
+/// two, which keeps it under three flashes a second.
+const FLASH_SECONDS: f32 = 0.14;
+const FLASH_GAIN: f32 = 0.55;
+const FLASH_REST: f32 = 0.35;
+
+/// What these modes remember across frames: Long Exposure's earlier
+/// contours, oldest first, each band's fading afterglow, and the bass flash.
+#[derive(Clone, Default)]
+struct Exposure {
+    contours: std::collections::VecDeque<Vec<f32>>,
+    taken: Option<std::time::Instant>,
+    afterglow: Vec<f32>,
+    bass_average: f32,
+    flash: f32,
+    /// How long until the next flash may fire.
+    rest: f32,
+    last: Option<std::time::Instant>,
+}
+
+impl Exposure {
+    /// Moves the afterglow and flash on to `now`, both timed by the clock.
+    /// A flash fires when the bass jumps well above its recent average.
+    fn step(&mut self, levels: &[f32], bass: f32, now: std::time::Instant, flashes: bool) {
+        let elapsed = self.last.map_or(0.0, |last| {
+            now.saturating_duration_since(last).as_secs_f32().min(0.25)
+        });
+        self.last = Some(now);
+        let fade = (-elapsed / AFTERGLOW_SECONDS).exp();
+        self.afterglow.resize(levels.len(), 0.0);
+        for (glow, level) in self.afterglow.iter_mut().zip(levels) {
+            *glow = (*glow * fade).max(*level);
+            if *glow < 0.01 {
+                *glow = 0.0;
+            }
+        }
+        self.flash *= (-elapsed / FLASH_SECONDS).exp();
+        if self.flash < 0.01 {
+            self.flash = 0.0;
+        }
+        self.rest -= elapsed;
+        if flashes && bass > self.bass_average * 1.3 + 0.08 && self.rest <= 0.0 {
+            self.flash = 1.0;
+            self.rest = FLASH_REST;
+        }
+        self.bass_average += (bass - self.bass_average) * (1.0 - (-elapsed / 0.4).exp());
+    }
+
+    fn fading(&self) -> bool {
+        self.flash > 0.0 || self.afterglow.iter().any(|glow| *glow > 0.0)
+    }
+}
+
+/// Winamp's bands as `points` heights from 0 to 1 across the bar. Each
+/// band keeps its own height, as Winamp drew it: nothing blurred, lifted or
+/// tapered. Between neighbouring bands the line eases from one to the next.
+fn contour(levels: &[f32], points: usize) -> Vec<f32> {
+    let last = levels.len().saturating_sub(1);
+    (0..points)
+        .map(|point| {
+            let place = point as f32 / (points - 1) as f32 * last as f32;
+            let index = (place as usize).min(last.saturating_sub(1));
+            let t = place - index as f32;
+            let t = t * t * (3.0 - 2.0 * t);
+            levels[index] + (levels[(index + 1).min(last)] - levels[index]) * t
+        })
+        .collect()
+}
+
+/// The gradient read as a mirrored loop, so shifted sweeps never jump a hue.
+fn looped(colours: &[Color32], at: f32) -> Color32 {
+    let t = at.rem_euclid(2.0);
+    swept(colours, if t > 1.0 { 2.0 - t } else { t })
+}
+
+/// A band of colour from the contour down to `floor`, faded to `bottom` alpha.
+fn wash(
+    mesh: &mut egui::Mesh,
+    tops: &[egui::Pos2],
+    floor: f32,
+    colour: impl Fn(usize) -> Color32,
+    top: f32,
+    bottom: f32,
 ) {
-    use crate::settings::PlayerBarVis;
-    let layers = match mode {
-        PlayerBarVis::Vellum => 3,
-        PlayerBarVis::Occultation => 1,
-        _ => 5,
-    };
-    // Sum each block once; neighbouring points and older traces share most samples.
-    let power: Vec<f32> = samples
-        .as_chunks::<16>()
-        .0
-        .iter()
-        .map(|block| block.iter().map(|v| v * v).sum::<f32>() / 256.0)
-        .collect();
-    let mut mesh = egui::Mesh::default();
-    for layer in 0..layers {
-        let start = power.len() - 128 - (layers - 1 - layer) * 32;
-        let mut previous = 0.0;
-        for (index, window) in power[start..start + 128].windows(16).enumerate() {
-            let x = index as f32 / 112.0;
-            let energy = window.iter().sum::<f32>().sqrt();
-            let height = (energy * 2.4).min(1.0) * (std::f32::consts::PI * x).sin().max(0.0);
-            let colour = swept(colours, x);
-            let point = pos2(
-                rect.left() + rect.width() * x,
-                rect.bottom() - height * rect.height() * 0.88,
-            );
-            let (depth, alpha) = match mode {
-                PlayerBarVis::Vellum => (rect.bottom() - point.y, 0.24),
-                PlayerBarVis::Occultation => (
-                    2.0 + height * 9.0,
-                    0.26 + (height - previous).max(0.0) * 5.0,
-                ),
-                _ => (
-                    if layer == layers - 1 { 2.5 } else { 1.5 },
-                    0.10 + 0.48 * (layer as f32 / 4.0).powi(3),
-                ),
-            };
-            previous = height;
-            let base = mesh.vertices.len() as u32;
-            mesh.colored_vertex(point, colour.gamma_multiply((alpha * strength).min(1.0)));
-            mesh.colored_vertex(point + vec2(0.0, depth), Color32::TRANSPARENT);
-            if index > 0 {
-                mesh.add_triangle(base - 2, base, base - 1);
-                mesh.add_triangle(base - 1, base, base + 1);
+    for (index, point) in tops.iter().enumerate() {
+        let base = mesh.vertices.len() as u32;
+        let c = colour(index);
+        mesh.colored_vertex(*point, c.gamma_multiply(top.min(1.0)));
+        mesh.colored_vertex(pos2(point.x, floor), c.gamma_multiply(bottom.min(1.0)));
+        if index > 0 {
+            mesh.add_triangle(base - 2, base, base - 1);
+            mesh.add_triangle(base - 1, base, base + 1);
+        }
+    }
+}
+
+/// A line along the contour, bright at its core and fading out `width`
+/// above and below: the waveform's neon, drawn in the one mesh.
+fn glow(
+    mesh: &mut egui::Mesh,
+    points: &[egui::Pos2],
+    width: f32,
+    colour: impl Fn(usize) -> Color32,
+    alpha: f32,
+) {
+    for (index, point) in points.iter().enumerate() {
+        let base = mesh.vertices.len() as u32;
+        let c = colour(index).gamma_multiply(alpha.min(1.0));
+        mesh.colored_vertex(*point - vec2(0.0, width), Color32::TRANSPARENT);
+        mesh.colored_vertex(*point, c);
+        mesh.colored_vertex(*point + vec2(0.0, width), Color32::TRANSPARENT);
+        if index > 0 {
+            for strip in 0..2 {
+                let (a, b) = (base - 3 + strip, base + strip);
+                mesh.add_triangle(a, b, a + 1);
+                mesh.add_triangle(a + 1, b, b + 1);
             }
         }
     }
+}
+
+/// The spectrum as light: Vellum stacks three translucent washes in shifted
+/// hues, Occultation lights one crest over a dark body with the peaks
+/// riding above, and Long Exposure leaves fading, rising traces of the last
+/// moments behind the present one. Behind each, the loudest of the last
+/// moments fades out as an afterglow, and a bass hit flashes everything
+/// brighter for an instant. All are one mesh, one draw a frame. Returns
+/// whether the afterglow or a flash is still fading.
+#[allow(clippy::too_many_arguments)]
+fn exposure(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    rect: Rect,
+    levels: &[f32],
+    peaks: &[f32],
+    colours: &[Color32],
+    strength: f32,
+    mode: crate::settings::PlayerBarVis,
+    now: std::time::Instant,
+) -> bool {
+    use crate::settings::PlayerBarVis;
+    let points = (rect.width() / 4.0).clamp(64.0, 400.0) as usize;
+    // As the spectrum's: a full band reaches the top, with room for its cap.
+    let reach = rect.height() - PEAK_GAP - PEAK_HEIGHT - 1.0;
+    let x_at = |index: usize| rect.left() + rect.width() * index as f32 / (points - 1) as f32;
+    let place = |heights: &[f32], lift: f32, scale: f32| -> Vec<egui::Pos2> {
+        heights
+            .iter()
+            .enumerate()
+            .map(|(i, h)| pos2(x_at(i), rect.bottom() - lift - h * reach * scale))
+            .collect()
+    };
+    let across = |index: usize| index as f32 / (points - 1) as f32;
+    let level = contour(levels, points);
+    let bass = levels.iter().take(levels.len() / 8).sum::<f32>() / (levels.len() / 8).max(1) as f32;
+    let flashes = !crate::motion::reduced(ctx);
+    let (trails, afterglow, flash, fading) = ctx.data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<Exposure>(egui::Id::new(EXPOSURE_ID));
+        state.step(levels, bass, now, flashes);
+        if mode == PlayerBarVis::LongExposure
+            && state
+                .taken
+                .is_none_or(|taken| now.duration_since(taken) >= TRAIL_EVERY)
+        {
+            state.contours.push_back(level.clone());
+            if state.contours.len() > TRAILS {
+                state.contours.pop_front();
+            }
+            state.taken = Some(now);
+        }
+        (
+            state.contours.clone(),
+            state.afterglow.clone(),
+            state.flash,
+            state.fading(),
+        )
+    });
+    let mut mesh = egui::Mesh::default();
+    // The afterglow, a hue along, behind everything.
+    let ghost = place(&contour(&afterglow, points), 0.0, 1.0);
+    let ghost_colour = |i: usize| looped(colours, across(i) + 0.35);
+    wash(
+        &mut mesh,
+        &ghost,
+        rect.bottom(),
+        ghost_colour,
+        AFTERGLOW_ALPHA * strength,
+        0.0,
+    );
+    glow(
+        &mut mesh,
+        &ghost,
+        1.5,
+        ghost_colour,
+        2.0 * AFTERGLOW_ALPHA * strength,
+    );
+    // A bass hit: a bloom along the foot, and everything a little brighter.
+    if flash > 0.0 {
+        shaded(
+            &mut mesh,
+            Rect::from_min_max(pos2(rect.left(), rect.center().y), rect.right_bottom()),
+            Color32::TRANSPARENT,
+            swept(colours, 0.0).gamma_multiply(PULSE_ALPHA * strength * flash),
+        );
+    }
+    let strength = strength * (1.0 + FLASH_GAIN * flash);
+    match mode {
+        PlayerBarVis::Vellum => {
+            let peak = contour(peaks, points);
+            // Back to front: the peaks' veil, the body, then a bright inner fold.
+            let veils = [
+                (&peak, 1.0, 0.5, 0.34, 0.10),
+                (&level, 0.92, 0.0, 0.48, 0.16),
+                (&level, 0.55, 0.85, 0.42, 0.20),
+            ];
+            for (heights, scale, shift, top, bottom) in veils {
+                let tops = place(heights, 0.0, scale);
+                let colour = |i: usize| looped(colours, across(i) + shift);
+                wash(
+                    &mut mesh,
+                    &tops,
+                    rect.bottom(),
+                    colour,
+                    top * strength,
+                    bottom * strength,
+                );
+                glow(&mut mesh, &tops, 3.0, colour, 0.7 * strength);
+            }
+        }
+        PlayerBarVis::Occultation => {
+            let tops = place(&level, 0.0, 1.0);
+            let rising: Vec<f32> = level.iter().map(|h| (0.55 + h * 0.9).min(1.0)).collect();
+            let colour = |i: usize| swept(colours, across(i));
+            // The body, dense at the rim and darkening into the foot.
+            wash(
+                &mut mesh,
+                &tops,
+                rect.bottom(),
+                colour,
+                0.55 * strength,
+                0.06 * strength,
+            );
+            // The lit crest: a wide halo, then a hot core, both swelling with the bass.
+            glow(
+                &mut mesh,
+                &tops,
+                10.0 + bass * 10.0,
+                colour,
+                0.32 * strength,
+            );
+            glow(
+                &mut mesh,
+                &tops,
+                2.2,
+                |i| colour(i).lerp_to_gamma(Color32::WHITE, rising[i] * 0.35 + flash * 0.25),
+                strength,
+            );
+            // The peaks hang above as a thin second horizon.
+            let peak = place(&contour(peaks, points), PEAK_GAP, 1.0);
+            glow(
+                &mut mesh,
+                &peak,
+                1.6,
+                |i| looped(colours, across(i) + 0.5),
+                0.75 * strength,
+            );
+        }
+        _ => {
+            let count = trails.len().max(1) as f32;
+            // Oldest first, each drifting up and cooling round the gradient.
+            for (age, heights) in trails.iter().enumerate() {
+                let fresh = (age + 1) as f32 / count;
+                let lift = (1.0 - fresh) * rect.height() * 0.22;
+                let tops = place(heights, lift, 0.6 + 0.4 * fresh);
+                let colour = |i: usize| looped(colours, across(i) + (1.0 - fresh) * 1.2);
+                wash(
+                    &mut mesh,
+                    &tops,
+                    rect.bottom(),
+                    colour,
+                    0.16 * fresh * strength,
+                    0.0,
+                );
+                glow(
+                    &mut mesh,
+                    &tops,
+                    2.5,
+                    colour,
+                    (0.15 + 0.5 * fresh * fresh) * strength,
+                );
+            }
+            let tops = place(&level, 0.0, 1.0);
+            let colour = |i: usize| swept(colours, across(i));
+            wash(
+                &mut mesh,
+                &tops,
+                rect.bottom(),
+                colour,
+                0.36 * strength,
+                0.08 * strength,
+            );
+            glow(&mut mesh, &tops, 8.0, colour, 0.3 * strength);
+            glow(
+                &mut mesh,
+                &tops,
+                2.0,
+                |i| colour(i).lerp_to_gamma(Color32::WHITE, flash * 0.3),
+                strength,
+            );
+        }
+    }
     painter.add(egui::Shape::mesh(mesh));
+    fading
 }
 
 /// Ease the final fill's RGB. Untinted custom panels keep their alpha while
@@ -1241,6 +1536,43 @@ mod player_bar_tint_tests {
             frame(&ctx, 0.0, panel, Some(art)),
             super::super::blend(panel, art, TINT_STRENGTH)
         );
+    }
+
+    #[test]
+    fn exposure_flashes_on_bass_hits_at_most_three_times_a_second_and_fades() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let mut state = Exposure::default();
+        let frame = |ms: u64| start + Duration::from_millis(ms);
+        state.step(&[0.0; 4], 0.0, frame(0), true);
+        state.step(&[1.0; 4], 0.9, frame(16), true);
+        assert_eq!(state.flash, 1.0, "a bass hit flashes");
+        // Hits every frame for a second still flash fewer than three times more.
+        let mut flashes = 0;
+        for step in 2..=62 {
+            let before = state.flash;
+            state.step(
+                &[1.0; 4],
+                if step % 2 == 0 { 0.0 } else { 0.9 },
+                frame(step * 16),
+                true,
+            );
+            if state.flash > before {
+                flashes += 1;
+            }
+        }
+        assert!(flashes < 3, "{flashes} flashes in a second");
+        // Silence: the afterglow and flash fade away over time.
+        for step in 63..300 {
+            state.step(&[0.0; 4], 0.0, frame(step * 16), true);
+        }
+        assert!(!state.fading());
+
+        let mut calm = Exposure::default();
+        calm.step(&[0.0; 4], 0.0, frame(0), false);
+        calm.step(&[1.0; 4], 0.9, frame(16), false);
+        assert_eq!(calm.flash, 0.0, "no flashes when less motion is asked for");
+        assert!(calm.fading(), "the afterglow still fades out");
     }
 
     #[test]
