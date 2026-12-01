@@ -544,8 +544,8 @@ fn wash(
     }
 }
 
-/// A line along the contour, bright at its core and fading out `width`
-/// above and below: the waveform's neon, drawn in the one mesh.
+/// A soft halo along the contour, bright at its middle and fading out
+/// `width` above and below. Crisp lines go through [`crisp`].
 fn glow(
     mesh: &mut egui::Mesh,
     points: &[egui::Pos2],
@@ -569,12 +569,41 @@ fn glow(
     }
 }
 
+/// A crisp line along the contour, anti-aliased by egui as the waveform's
+/// are, its colour swept along it. Whatever the mesh holds so far is drawn
+/// first, so the line lies over its own wash.
+fn crisp(
+    shapes: &mut Vec<egui::Shape>,
+    mesh: &mut egui::Mesh,
+    points: Vec<egui::Pos2>,
+    width: f32,
+    colour: impl Fn(usize) -> Color32,
+    alpha: f32,
+) {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return;
+    };
+    if !mesh.is_empty() {
+        shapes.push(egui::Shape::mesh(std::mem::take(mesh)));
+    }
+    let (left, span, end) = (first.x, (last.x - first.x).max(1.0), points.len() - 1);
+    let colours: Vec<Color32> = (0..=end)
+        .map(|index| colour(index).gamma_multiply(alpha.min(1.0)))
+        .collect();
+    let stroke = egui::epaint::PathStroke::new_uv(width, move |_, at| {
+        let place = ((at.x - left) / span * end as f32).round();
+        colours[(place.max(0.0) as usize).min(end)]
+    });
+    shapes.push(egui::epaint::PathShape::line(points, stroke).into());
+}
+
 /// The spectrum as light: Vellum stacks three translucent washes in shifted
 /// hues, Occultation lights one crest over a dark body with the peaks
 /// riding above, and Long Exposure leaves fading, rising traces of the last
 /// moments behind the present one. Behind each, the loudest of the last
 /// moments fades out as an afterglow, and a bass hit flashes everything
-/// brighter for an instant. All are one mesh, one draw a frame. Returns
+/// brighter for an instant. Fills and halos are meshes, lines are egui's
+/// anti-aliased strokes. Returns
 /// whether the afterglow or a flash is still fading.
 #[allow(clippy::too_many_arguments)]
 fn exposure(
@@ -626,6 +655,7 @@ fn exposure(
         )
     });
     let mut mesh = egui::Mesh::default();
+    let mut shapes = Vec::new();
     // The afterglow, a hue along, behind everything.
     let ghost = place(&contour(&afterglow, points), 0.0, 1.0);
     let ghost_colour = |i: usize| looped(colours, across(i) + 0.35);
@@ -637,10 +667,11 @@ fn exposure(
         AFTERGLOW_ALPHA * strength,
         0.0,
     );
-    glow(
+    crisp(
+        &mut shapes,
         &mut mesh,
-        &ghost,
-        1.5,
+        ghost,
+        1.0,
         ghost_colour,
         2.0 * AFTERGLOW_ALPHA * strength,
     );
@@ -674,7 +705,7 @@ fn exposure(
                     top * strength,
                     bottom * strength,
                 );
-                glow(&mut mesh, &tops, 3.0, colour, 0.7 * strength);
+                crisp(&mut shapes, &mut mesh, tops, 1.5, colour, 0.8 * strength);
             }
         }
         PlayerBarVis::Occultation => {
@@ -698,19 +729,21 @@ fn exposure(
                 colour,
                 0.32 * strength,
             );
-            glow(
+            crisp(
+                &mut shapes,
                 &mut mesh,
-                &tops,
-                2.2,
+                tops,
+                2.0,
                 |i| colour(i).lerp_to_gamma(Color32::WHITE, rising[i] * 0.35 + flash * 0.25),
                 strength,
             );
             // The peaks hang above as a thin second horizon.
             let peak = place(&contour(peaks, points), PEAK_GAP, 1.0);
-            glow(
+            crisp(
+                &mut shapes,
                 &mut mesh,
-                &peak,
-                1.6,
+                peak,
+                1.2,
                 |i| looped(colours, across(i) + 0.5),
                 0.75 * strength,
             );
@@ -731,10 +764,11 @@ fn exposure(
                     0.16 * fresh * strength,
                     0.0,
                 );
-                glow(
+                crisp(
+                    &mut shapes,
                     &mut mesh,
-                    &tops,
-                    2.5,
+                    tops,
+                    1.2,
                     colour,
                     (0.15 + 0.5 * fresh * fresh) * strength,
                 );
@@ -750,16 +784,20 @@ fn exposure(
                 0.08 * strength,
             );
             glow(&mut mesh, &tops, 8.0, colour, 0.3 * strength);
-            glow(
+            crisp(
+                &mut shapes,
                 &mut mesh,
-                &tops,
+                tops,
                 2.0,
                 |i| colour(i).lerp_to_gamma(Color32::WHITE, flash * 0.3),
                 strength,
             );
         }
     }
-    painter.add(egui::Shape::mesh(mesh));
+    if !mesh.is_empty() {
+        shapes.push(egui::Shape::mesh(mesh));
+    }
+    painter.extend(shapes);
     fading
 }
 
