@@ -232,6 +232,13 @@ A song picked from the search results plays on its own, and, with Autoplay on,
 Spotify continues with songs it suggests after it, as in the Spotify apps. The other results are
 not queued after it.
 
+## Finding Spotify’s editorial playlists
+
+With built-in playback signed in to the same account, search for a playlist
+such as **Tech House Operator**, **mint**, or **Dance Rising**, then select
+**Playlists**. If a playlist is missing, you can also paste its Spotify
+share link into Search.
+
 ## Opening a Spotify link
 
 Paste a link to a song, album, artist, playlist or podcast into the search box

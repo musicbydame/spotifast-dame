@@ -60,6 +60,9 @@ signed in. See [How It Connects](/how-it-connects/).
 librespot signs in to Spotify and uses the same protocol as Spotify's own
 clients. Spotifast uses its session for:
 
+- **Playlist search.** Pathfinder returns playlist matches, including
+  Spotify-owned editorial playlists, when the playback session matches the
+  verified Web API account. A failed session search falls back to the Web API.
 - **Playlist folders and order.** Spotifast can read them from Spotify's
   rootlist. librespot cannot create, rename, or move folders.
 - **Playlist permissions.** The rootlist shows when a playlist shared by

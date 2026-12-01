@@ -4849,7 +4849,7 @@ impl Worker {
         let session_generation = *self.session.borrow();
         let mut cancelled = self.session.subscribe();
         let commands = self.commands.clone();
-        let web = self.api.prerelease_http_client();
+        let web = self.api.partner_http_client();
         tokio::spawn(async move {
             let Some(web) = web else {
                 let _ = commands.send(Command::PrereleaseResolved {
@@ -5040,7 +5040,7 @@ impl Worker {
         let Some(engine) = self.engine.clone() else {
             return send(uri, Err("Play counts need playback enabled.".into()));
         };
-        let Some(web) = self.api.prerelease_http_client() else {
+        let Some(web) = self.api.partner_http_client() else {
             return send(uri, Err("Play counts need a signed-in account.".into()));
         };
         let mut cancelled = self.session.subscribe();
@@ -5110,9 +5110,12 @@ impl Worker {
         if query.is_empty() {
             return;
         }
-        // Splitting moves playlists to shared access; without it, one request
-        // to the personal app asks for everything.
-        let split = self.api.personal_ready() && self.api.has_shared();
+        // The session can find playlists that Development Mode omits.
+        let split = (self.api.personal_ready() && self.api.has_shared())
+            || (self.api.partner_http_client().is_some()
+                && self.engine.as_ref().is_some_and(|engine| {
+                    same_account(&engine.session().username(), self.api.account().as_ref())
+                }));
         self.emit(Event::Api(Box::new(ApiResponse::SearchStarted {
             query: query.clone(),
             serial,
@@ -5750,7 +5753,9 @@ async fn handle(
     // A session whose long-lived connection has dropped still answers over
     // its HTTP client, so the engine's presence is the only liveness test;
     // a read the session truly cannot make falls back to the Web API below.
-    if (api.session_serves(operation) || library_over_session(api, operation).await)
+    if (matches!(request, ApiRequest::SearchPlaylists { .. })
+        || api.session_serves(operation)
+        || library_over_session(api, operation).await)
         && let Some(engine) = engine
             .filter(|engine| same_account(&engine.session().username(), api.account().as_ref()))
     {
@@ -5760,7 +5765,7 @@ async fn handle(
             } else {
                 None
             };
-            let web = api.prerelease_http_client();
+            let web = api.partner_http_client();
             over_session(engine, web.as_deref(), &request).await
         };
         if let Some(response) = response {
@@ -6442,6 +6447,9 @@ async fn over_session(
             SessionRead::RelatedArtists { id } => SessionAnswer::RelatedArtists(settle(
                 session_reads::related_artists(session, web?, id).await,
             )?),
+            SessionRead::SearchPlaylists { query } => SessionAnswer::SearchPlaylists(settle(
+                session_reads::search_playlists(session, web?, query).await,
+            )?),
             SessionRead::Library => {
                 SessionAnswer::Library(settle(session_reads::library(session).await)?)
             }
@@ -6460,6 +6468,9 @@ async fn over_session(
 /// where the session serves the operation.
 #[derive(Debug, PartialEq)]
 enum SessionRead<'a> {
+    SearchPlaylists {
+        query: &'a str,
+    },
     RelatedArtists {
         id: &'a str,
     },
@@ -6483,6 +6494,7 @@ enum SessionRead<'a> {
 
 fn session_read(request: &ApiRequest) -> Option<SessionRead<'_>> {
     Some(match request {
+        ApiRequest::SearchPlaylists { query, .. } => SessionRead::SearchPlaylists { query },
         ApiRequest::RelatedArtists { id } => SessionRead::RelatedArtists { id },
         ApiRequest::ArtistTopTracks { id, .. } => SessionRead::ArtistTop { id },
         ApiRequest::Playlist { id, .. } => SessionRead::Header { id },
@@ -6502,6 +6514,7 @@ fn session_read(request: &ApiRequest) -> Option<SessionRead<'_>> {
 /// What the session read: artist cards or tracks, a playlist's header,
 /// a page of its rows, or the whole playlist library.
 enum SessionAnswer {
+    SearchPlaylists(ApiResult<Page<Playlist>>),
     RelatedArtists(ApiResult<Vec<Artist>>),
     ArtistTop(ApiResult<Vec<Track>>),
     Header(Box<ApiResult<Playlist>>),
@@ -6513,6 +6526,13 @@ enum SessionAnswer {
 /// offset, and generation so the app matches it to the page that asked.
 fn session_response(request: &ApiRequest, answer: SessionAnswer) -> Option<ApiResponse> {
     Some(match (request, answer) {
+        (ApiRequest::SearchPlaylists { query, serial }, SessionAnswer::SearchPlaylists(result)) => {
+            ApiResponse::SearchPlaylists {
+                query: query.clone(),
+                serial: *serial,
+                result,
+            }
+        }
         (ApiRequest::RelatedArtists { id }, SessionAnswer::RelatedArtists(result)) => {
             ApiResponse::RelatedArtists {
                 id: id.clone(),

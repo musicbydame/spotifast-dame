@@ -173,21 +173,24 @@ just after a song on another device should end, and as soon as this computer's
 player stops. See
 [Make It Even Faster](/make-it-even-faster/#api-rate-limits).
 
-Since 0.8.0, a search runs as two requests when a
-personal app is ready and a shared grant is still signed in: songs, artists,
-albums, podcasts, and episodes on the personal app, and playlists on the
-shared app. This moves catalogue search off the quota Spotify divides among every user
-of the shared app. Each half is shown the moment it
-arrives, so a shared app waiting out a rate limit no longer holds up the songs,
-and playlists appear underneath when that wait ends. A half belonging to an
-earlier search is discarded rather than shown beside a newer one. A newer or cleared search cancels the previous requests, including waits
-for shared access. If either half fails, the successful results remain usable
-with an error for the failed part. A new query starts a fresh result set; old
-songs never appear under its name. The loading indicator remains until both
-parts finish. A personal app answers
-with ten results for each type where the shared app answers with twenty, because
-Development Mode rejects the larger page. With only one grant, one request
-asks for all six types.
+Search uses Spotify’s Pathfinder `searchPlaylists` request when the built-in
+playback session matches the verified Web API account. It asks for up to
+twenty playlists, including editorial playlists that the Development Mode
+Web API omits. The request uses the session’s Login5 and client tokens
+through the configured HTTP client, with the existing Pathfinder rate limit
+handling. If it fails or times out, the Web API takes over playlist search.
+Songs, artists, albums, podcasts, and episodes use the Web API.
+
+Without a matching playback session, search still splits when a personal
+app is ready and a shared grant is signed in. The shared app handles
+playlists and the personal app handles the rest. Otherwise one Web API
+request asks for all six types. A personal app asks for ten results of each
+type and the shared app asks for twenty.
+
+Each half appears as soon as it arrives. If either half fails, the successful
+results stay usable and the failed part shows an error. The loading indicator
+waits for both halves. Changing or clearing the query cancels both requests,
+and responses from an earlier query are discarded.
 
 Since 0.8.0, verified Premium accounts using a shared grant see a
 one-time introduction to their own app. Setup and dismissal are remembered in

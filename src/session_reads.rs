@@ -30,6 +30,85 @@ use crate::api::models::{
 
 const IMAGE_HOST: &str = "https://i.scdn.co/image/";
 
+/// Search Spotify's playlist catalogue, including editorial playlists.
+pub async fn search_playlists(
+    session: &Session,
+    web: &crate::api::ApiClient,
+    term: &str,
+) -> Result<Page<Playlist>, Failure> {
+    let login = session.login5().auth_token().await?;
+    let client_token = session.spclient().client_token().await?;
+    let query = serde_json::json!({
+        "operationName": "searchPlaylists",
+        "variables": {"searchTerm": term, "offset": 0, "limit": 20},
+        "extensions": {"persistedQuery": {
+            "version": 1,
+            "sha256Hash": "d520014e748f9ea44f7707d8df1819867ac1205e8b7f3e28f22fe5fc858921b1"
+        }}
+    });
+    let body = web
+        .partner_request(&login.access_token, &client_token, &query)
+        .await
+        .map_err(|error| Failure::Retry(error.into()))?;
+    playlist_search_results(&body).map_err(Failure::Retry)
+}
+
+fn playlist_search_results(body: &serde_json::Value) -> anyhow::Result<Page<Playlist>> {
+    let entries = body
+        .pointer("/data/searchV2/playlists/items")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| anyhow::anyhow!("Spotify playlist search is unavailable"))?;
+    let mut seen = BTreeSet::new();
+    let playlists: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| {
+            let data = entry.get("data")?;
+            let uri = data.get("uri")?.as_str()?;
+            let Ok(SpotifyUri::Playlist { id, .. }) = SpotifyUri::from_uri(uri) else {
+                return None;
+            };
+            let id = id.to_base62();
+            let name = data.get("name")?.as_str()?.trim();
+            if name.is_empty() || !seen.insert(id.clone()) {
+                return None;
+            }
+            let owner = data.pointer("/ownerV2/data");
+            let owner_uri = owner.and_then(|owner| owner.get("uri")?.as_str());
+            let images = data
+                .pointer("/images/items")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|image| image.get("sources")?.as_array())
+                .flatten()
+                .filter_map(|source| serde_json::from_value::<Image>(source.clone()).ok())
+                .filter(|image| !image.url.is_empty())
+                .collect();
+            Some(Playlist {
+                uri: format!("spotify:playlist:{id}"),
+                id,
+                name: name.into(),
+                images,
+                owner: Owner {
+                    id: owner_uri
+                        .and_then(|uri| uri.strip_prefix("spotify:user:"))
+                        .map(str::to_owned),
+                    display_name: owner
+                        .and_then(|owner| owner.get("name")?.as_str())
+                        .map(str::to_owned),
+                    uri: owner_uri.map(str::to_owned),
+                },
+                ..Default::default()
+            })
+        })
+        .collect();
+    anyhow::ensure!(
+        entries.is_empty() || !playlists.is_empty(),
+        "Spotify playlist search results could not be decoded"
+    );
+    Ok(Page::whole(playlists))
+}
+
 /// Related artist cards from Spotify's session-backed Pathfinder request.
 pub async fn related_artists(
     session: &Session,
@@ -2181,6 +2260,54 @@ mod tests {
     use librespot_metadata::Metadata as _;
 
     use super::*;
+
+    #[test]
+    fn playlist_search_keeps_editorial_and_user_matches_in_spotify_order() {
+        let playlist = |id: &str, name: &str, owner: &str| {
+            serde_json::json!({
+                "__typename": "PlaylistResponseWrapper",
+                "data": {
+                    "uri": format!("spotify:playlist:{id}"),
+                    "name": name,
+                    "ownerV2": {"data": {"uri": format!("spotify:user:{owner}"), "name": owner}},
+                    "images": {"items": [{"sources": [{"url": "https://i.scdn.co/image/test", "width": 300}]}]}
+                }
+            })
+        };
+        let tech_house = "37i9dQZF1DWVY4eLfA3XFQ";
+        let mint = "37i9dQZF1DX4dyzvuaRJ0n";
+        let dance_rising = "37i9dQZF1DX8tZsk68tuDw";
+        let body = serde_json::json!({"data":{"searchV2":{"playlists":{"items":[
+            playlist(tech_house, "Tech House Operator", "spotify"),
+            null,
+            playlist(mint, "mint", "spotify"),
+            playlist(tech_house, "Duplicate", "spotify"),
+            playlist(dance_rising, "Dance Rising", "spotify"),
+            playlist("2D7pxwHzuz8XMyUo6tJvCQ", "Tech House", "alice")
+        ]}}}});
+        let results = playlist_search_results(&body).unwrap().items;
+        assert_eq!(
+            results
+                .iter()
+                .map(|playlist| playlist.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Tech House Operator", "mint", "Dance Rising", "Tech House"]
+        );
+        assert_eq!(results[0].id, tech_house);
+        assert_eq!(results[0].owner.id.as_deref(), Some("spotify"));
+        assert_eq!(results[0].images[0].width, Some(300));
+        assert!(results[3].owned_by("alice"));
+    }
+
+    #[test]
+    fn playlist_search_distinguishes_empty_results_from_a_failed_read() {
+        let empty = serde_json::json!({"data":{"searchV2":{"playlists":{"items":[]}}}});
+        assert!(playlist_search_results(&empty).unwrap().items.is_empty());
+        let failed = serde_json::json!({"errors":[{"message":"PersistedQueryNotFound"}]});
+        assert!(playlist_search_results(&failed).is_err());
+        let malformed = serde_json::json!({"data":{"searchV2":{"playlists":{"items":[null]}}}});
+        assert!(playlist_search_results(&malformed).is_err());
+    }
 
     #[test]
     fn related_artist_cards_keep_order_identity_and_images() {

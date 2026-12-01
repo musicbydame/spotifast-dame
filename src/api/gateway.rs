@@ -338,7 +338,7 @@ impl ApiGateway {
 
     /// Reuse configured HTTP transport only after verifying the account.
     /// Pathfinder itself receives the playback session's Login5 credentials.
-    pub(crate) fn prerelease_http_client(&self) -> Option<Arc<ApiClient>> {
+    pub(crate) fn partner_http_client(&self) -> Option<Arc<ApiClient>> {
         [ApiSource::Personal, ApiSource::Shared]
             .into_iter()
             .find(|source| matches!(self.state(*source), SessionState::Ready { .. }))
