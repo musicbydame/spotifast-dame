@@ -279,7 +279,9 @@ stereo mixdown would fold every channel of a multichannel interface into two at
 a fraction of their level, about 22 dB down on a 24-output interface. A mono
 output, or a stereo pair split across two streams, still uses the mixdown.
 Until capture receives audio, Soloist's ordinary output continues. The routed
-output uses the same volume curve as ordinary playback. Denying
+output uses the same volume curve as ordinary playback, and the limiter only
+acts when the EQ boosts, so capture taking over does not change the level.
+Denying
 permission leaves ordinary playback available. Once routed, an output-device,
 sample-rate or speaker-configuration change stops the player, and Spotifast
 restarts it.

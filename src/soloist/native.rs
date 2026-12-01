@@ -17,6 +17,10 @@ fn soloist_gain(volume: u8) -> f64 {
     }
 }
 
+/// The limiter's full scale when the EQ boosts nothing: its soft knee,
+/// two decibels below full scale, then starts at 0 dBFS.
+const UNBOOSTED_SCALE: f64 = 1.258_925_411_794_167_2;
+
 struct Audio {
     shared: crate::eq::SharedEq,
     eq: crate::eq::Processor,
@@ -88,7 +92,15 @@ impl Audio {
             self.tap.push(&output, tap_gain);
         }
         if self.process_output {
-            self.limiter.process(&mut output, 1.0);
+            // Soloist's own output never limits. With nothing boosted, the knee
+            // starts at full scale, so a loud master is not turned down the
+            // moment capture takes over; a boost is limited as everywhere.
+            let full_scale = if self.eq.boosts() {
+                1.0
+            } else {
+                UNBOOSTED_SCALE
+            };
+            self.limiter.process(&mut output, full_scale);
             // Apply volume after the tap and limiter, including held audio.
             for (sample, output) in samples.iter_mut().zip(output) {
                 *sample = (output * gain) as f32;
@@ -256,6 +268,29 @@ mod tests {
                     assert!(samples.iter().all(|v| *v == 0.0));
                 }
             }
+        }
+    }
+    /// Capture must not turn a loud master down: Soloist played it untouched.
+    #[test]
+    fn mac_route_leaves_a_loud_master_alone_unless_the_eq_boosts() {
+        for (preamp_db, unchanged) in [(0.0, true), (-3.0, true), (3.0, false)] {
+            let eq = crate::eq::shared();
+            {
+                let mut settings = eq.lock().unwrap();
+                settings.on = true;
+                settings.preamp_db = preamp_db;
+            }
+            let mut audio = Audio::new(eq, crate::vis::AudioTap::new(), true);
+            let mut samples = vec![0.98; 8820];
+            audio.process(&mut samples, 44_100, 100);
+            let expected = 0.98 * 10_f32.powf(preamp_db / 20.0);
+            let last = samples[samples.len() - 1];
+            assert_eq!(
+                (last - expected).abs() < 0.0001,
+                unchanged,
+                "{preamp_db} dB: {last}"
+            );
+            assert!(last <= 1.0);
         }
     }
     #[test]

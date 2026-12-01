@@ -458,6 +458,14 @@ impl Processor {
         }
     }
 
+    /// Whether the settings last applied can make any sound louder: the
+    /// equalizer on with a band or the preamp above flat.
+    pub fn boosts(&self) -> bool {
+        let settings = self.applied;
+        settings.on
+            && (settings.preamp_db > 0.0 || settings.bands_db.iter().any(|band| *band > FLAT))
+    }
+
     /// Runs interleaved stereo samples through the equalizer, in place.
     pub fn process(&mut self, samples: &mut [f64]) {
         self.sync();
