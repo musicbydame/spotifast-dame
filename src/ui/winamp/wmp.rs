@@ -67,7 +67,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let ratio = view.state.elements[view.state.root]
                 .num("pixelratio", 1.0)
                 .clamp(1.0, 4.0) as f32;
-            (view.state.key, view.state.size(), ratio, view.state.id.clone())
+            (
+                view.state.key,
+                view.state.size(),
+                ratio,
+                view.state.id.clone(),
+            )
         })
         .collect();
     #[cfg(target_os = "linux")]

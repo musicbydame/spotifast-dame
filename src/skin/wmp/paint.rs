@@ -304,14 +304,18 @@ impl Painter<'_> {
             return;
         }
         let element = &self.view.elements[id];
-        let style = element.str("style").as_deref().and_then(EffectsStyle::parse);
-        let dark = element.str("appearance").and_then(|v| {
-            match v.trim().to_ascii_lowercase().as_str() {
-                "dark" => Some(true),
-                "light" => Some(false),
-                _ => None,
-            }
-        });
+        let style = element
+            .str("style")
+            .as_deref()
+            .and_then(EffectsStyle::parse);
+        let dark =
+            element
+                .str("appearance")
+                .and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
+                    "dark" => Some(true),
+                    "light" => Some(false),
+                    _ => None,
+                });
         let bg_none = element
             .str("backgroundcolor")
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("none"));
