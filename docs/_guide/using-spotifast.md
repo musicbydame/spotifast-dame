@@ -523,7 +523,10 @@ song, wherever the row sits.
 **Player bar visualizer** in **Settings > Appearance** shows the song moving
 behind the player bar's controls: **Spectrum** draws glowing bars from bass
 to treble with peaks that hang and fall, and **Waveform** draws the sound's
-wave as a glowing line. **Vellum** layers translucent washes, **Occultation** lights the edge of the signal, and **Long Exposure** leaves a trail of earlier readings. The built-in Dame themes sweep from purple through
+wave as a glowing line. **Vellum** layers translucent washes, **Occultation** lights the edge of the signal, and **Long Exposure** leaves a trail of earlier readings. All three ride the
+same bands as Spectrum, leave a fading afterglow behind them, and flash
+briefly on a bass hit, at most about three times a second and not at all
+when your system asks for reduced motion. The built-in Dame themes sweep from purple through
 pink to orange; Vellum, Occultation and Long Exposure keep that gradient in
 every theme. In custom themes, Spectrum and Waveform use the palette’s accent when
 **Colour from album art** is off. With it on, they sweep across up
