@@ -95,6 +95,17 @@ impl ListeningVolume {
         output.set(percent);
         (None, output.remember(percent))
     }
+
+    /// Soloist was left at a level set here: give it the listening level
+    /// back, as after a restart. Returns whether the kept level changed.
+    pub fn restore(&mut self, output: &OutputVolume) -> bool {
+        let status = std::mem::take(&mut self.status);
+        *self = Self {
+            status,
+            ..Self::default()
+        };
+        output.remember(output.percent())
+    }
 }
 
 #[derive(Default)]
@@ -105,6 +116,8 @@ pub(super) struct SourceVolume {
     /// A reset's 100% event can arrive after the confirming state snapshot.
     /// It must never be mistaken for a request to unmute the output.
     reset_echo: bool,
+    /// Soloist was asked for unity and not yet given the listening level back.
+    forced: bool,
 }
 impl SourceVolume {
     /// Returns true when the output fader changed, so the UI can save it.
@@ -159,7 +172,16 @@ impl SourceVolume {
         }
         self.pending = Some(now);
         self.reset_echo = true;
+        self.forced = true;
         Ok(true)
+    }
+
+    /// Whether the route just let go of a Soloist still at the unity asked
+    /// for here, which its own output would otherwise play and report.
+    pub fn released(&mut self, redirected: bool) -> bool {
+        let released = self.forced && !redirected;
+        self.forced &= redirected;
+        released
     }
 }
 
@@ -314,6 +336,40 @@ mod tests {
         }
         assert_eq!(sent, RESTORE_TRIES as usize);
         assert_eq!(output.remembered(), Some(33));
+    }
+
+    /// Capture held Soloist at unity; when it lets go, that unity must not
+    /// become the listening level.
+    #[test]
+    fn a_released_route_gives_soloist_the_listening_level_back() {
+        let mut source = SourceVolume::default();
+        let mut restore = ListeningVolume::default();
+        let output = OutputVolume::default();
+        output.set(40);
+        let now = Instant::now();
+        assert_eq!(
+            restore.observe(&listening(40), true, &output, now),
+            (None, true)
+        );
+        assert!(source.maintain(true, now).unwrap());
+        assert!(!source.observe(&event(100), &output));
+        assert!(!source.released(true));
+        // A fader change while routed is kept for the handback.
+        output.set(30);
+        assert!(source.released(false));
+        assert!(!source.released(false), "only once");
+        assert!(restore.restore(&output));
+        assert_eq!(
+            restore.observe(&listening(100), true, &output, now),
+            (Some(30), false)
+        );
+        assert_eq!(output.percent(), 30);
+        assert_eq!(output.remembered(), Some(30));
+        assert_eq!(
+            restore.observe(&listening(30), true, &output, now + RESTORE_RETRY),
+            (None, false)
+        );
+        assert_eq!(output.percent(), 30);
     }
 
     /// Soloist takes its new stream's full volume as a song starts (#1418).

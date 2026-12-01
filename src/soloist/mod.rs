@@ -776,6 +776,7 @@ async fn process(player: Player<'_>, mut stopped: watch::Receiver<bool>) -> Resu
                     reconnected |= received_after_reconnect;
                     if let Some(message) = message {
                         let owned = bridge.as_ref().is_some_and(|bridge| bridge.owns_output_volume());
+                        if source_volume.released(owned) && listening_volume.restore(output_volume) { notify(Update::OutputVolume); }
                         let (restore, kept) = listening_volume.observe(&message, logged_in && !owned, output_volume, Instant::now());
                         if kept { notify(Update::OutputVolume); }
                         if let Some(bridge) = &bridge { bridge.update(&message); }
