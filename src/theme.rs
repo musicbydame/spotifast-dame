@@ -43,12 +43,12 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             dark: true,
-            window: Color32::from_rgb(0x11, 0x0a, 0x18),
-            panel: Color32::from_rgb(0x19, 0x11, 0x22),
-            surface: Color32::from_rgb(0x21, 0x17, 0x2c),
-            surface_hover: Color32::from_rgb(0x1e, 0x15, 0x28),
-            surface_active: Color32::from_rgb(0x3e, 0x2f, 0x4c),
-            outline: Color32::from_rgb(0x2c, 0x21, 0x36),
+            window: Color32::from_rgb(0x13, 0x08, 0x24),
+            panel: Color32::from_rgb(0x1c, 0x0d, 0x32),
+            surface: Color32::from_rgb(0x28, 0x13, 0x44),
+            surface_hover: Color32::from_rgb(0x34, 0x1a, 0x57),
+            surface_active: Color32::from_rgb(0x48, 0x24, 0x73),
+            outline: Color32::from_rgb(0x3f, 0x20, 0x62),
             text: Color32::from_rgb(0xf2, 0xec, 0xf5),
             secondary: Color32::from_rgb(0xac, 0x9f, 0xb7),
             dim: Color32::from_rgb(0x91, 0x84, 0x9e),
@@ -57,7 +57,7 @@ impl Palette {
             on_accent: Color32::from_rgb(0x22, 0x06, 0x1a),
             danger: Color32::from_rgb(0xff, 0x8a, 0x5c),
             warning: Color32::from_rgb(0xf5, 0xc0, 0x4a),
-            overlay: Color32::from_rgb(0x21, 0x17, 0x2c),
+            overlay: Color32::from_rgb(0x25, 0x11, 0x3e),
             shadow: Color32::from_black_alpha(140),
             tint: Color32::TRANSPARENT,
         }
@@ -66,12 +66,12 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             dark: false,
-            window: Color32::from_rgb(0xec, 0xe6, 0xea),
-            panel: Color32::from_rgb(0xf5, 0xf1, 0xf4),
-            surface: Color32::from_rgb(0xfc, 0xfa, 0xfb),
-            surface_hover: Color32::from_rgb(0xe8, 0xe0, 0xe6),
-            surface_active: Color32::from_rgb(0xd8, 0xce, 0xd6),
-            outline: Color32::from_rgb(0xc2, 0xb6, 0xc0),
+            window: Color32::from_rgb(0xf1, 0xd9, 0xee),
+            panel: Color32::from_rgb(0xf8, 0xe7, 0xf5),
+            surface: Color32::from_rgb(0xfe, 0xf5, 0xfc),
+            surface_hover: Color32::from_rgb(0xef, 0xd1, 0xea),
+            surface_active: Color32::from_rgb(0xe2, 0xbd, 0xdc),
+            outline: Color32::from_rgb(0xc9, 0x9e, 0xc3),
             text: Color32::from_rgb(0x16, 0x0e, 0x1a),
             secondary: Color32::from_rgb(0x5e, 0x53, 0x66),
             dim: Color32::from_rgb(0x74, 0x68, 0x7e),
@@ -80,7 +80,7 @@ impl Palette {
             on_accent: Color32::from_rgb(0xff, 0xff, 0xff),
             danger: Color32::from_rgb(0xc0, 0x39, 0x1b),
             warning: Color32::from_rgb(0x8f, 0x5a, 0x00),
-            overlay: Color32::from_rgb(0xfc, 0xfa, 0xfb),
+            overlay: Color32::from_rgb(0xfe, 0xf5, 0xfc),
             shadow: Color32::from_black_alpha(50),
             tint: Color32::TRANSPARENT,
         }
@@ -103,6 +103,23 @@ impl Palette {
         } else {
             None
         }
+    }
+
+    pub fn sunset_backdrop(&self) -> Option<[Color32; 3]> {
+        self.sunset()?;
+        Some(if self.dark {
+            [
+                Color32::from_rgb(0x23, 0x10, 0x59),
+                Color32::from_rgb(0x59, 0x10, 0x3c),
+                Color32::from_rgb(0x57, 0x25, 0x0e),
+            ]
+        } else {
+            [
+                Color32::from_rgb(0xd6, 0xca, 0xfe),
+                Color32::from_rgb(0xfd, 0xb9, 0xdc),
+                Color32::from_rgb(0xfd, 0xca, 0xa4),
+            ]
+        })
     }
 
     pub fn shell_fill(&self, fill: Color32) -> Color32 {
@@ -1184,7 +1201,45 @@ mod tests {
             ..Palette::dark()
         };
         assert!(custom.sunset().is_none());
+        assert!(custom.sunset_backdrop().is_none());
         assert_eq!(custom.shell_fill(custom.panel), custom.panel);
+    }
+
+    #[test]
+    fn built_in_backgrounds_stay_saturated_and_readable() {
+        let luminance = |color: Color32| {
+            let rgb = egui::Rgba::from(color);
+            0.2126 * rgb.r() + 0.7152 * rgb.g() + 0.0722 * rgb.b()
+        };
+        let contrast = |a: Color32, b: Color32| {
+            let la = luminance(a);
+            let lb = luminance(b);
+            (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+        };
+        let hsl_saturation = |color: Color32| {
+            let [r, g, b, _] = color.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0);
+            let max = r.max(g).max(b);
+            let min = r.min(g).min(b);
+            let delta = max - min;
+            if delta == 0.0 {
+                0.0
+            } else {
+                delta / (1.0 - (max + min - 1.0).abs())
+            }
+        };
+        for palette in [Palette::dark(), Palette::light()] {
+            let stops = palette.sunset_backdrop().expect("sunset backdrop");
+            for stop in stops {
+                assert!(hsl_saturation(stop) >= 0.65, "{stop:?}");
+                assert!(contrast(stop, palette.text) >= 10.0, "{stop:?}");
+                assert!(contrast(stop, palette.secondary) >= 4.5, "{stop:?}");
+            }
+            for bg in [palette.window, palette.panel, palette.surface] {
+                assert!(hsl_saturation(bg) >= 0.45, "{bg:?}");
+                assert!(contrast(bg, palette.text) >= 10.0, "{bg:?}");
+                assert!(contrast(bg, palette.secondary) >= 4.5, "{bg:?}");
+            }
+        }
     }
 
     /// The logo drawn in the app is the app icon's own picture, not a

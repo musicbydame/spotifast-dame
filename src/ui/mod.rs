@@ -43,15 +43,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     for path in winamp::dropped_skins(ctx) {
         app.actions.push(Action::InstallSkin(path));
     }
-    if app.palette.sunset().is_some() {
+    if let Some([purple, pink, orange]) = app.palette.sunset_backdrop() {
         let rect = ui.max_rect();
-        let colors = if app.palette.dark {
-            [0x211d36, 0x392336, 0x382a27]
-        } else {
-            [0xded9ed, 0xf0d3e3, 0xf3ddce]
-        };
-        let [purple, pink, orange] = colors
-            .map(|rgb: u32| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8));
         let left = rect.left();
         let right = rect.right();
         let middle = rect.center().y;
