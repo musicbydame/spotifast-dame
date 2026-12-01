@@ -224,6 +224,10 @@ libc = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 # The packaged Dock artwork also identifies unbundled Cargo runs.
 fastframe-dock = { git = "https://github.com/crmne/fastframe", tag = "v0.17.2" }
+# Metal draws the main window on macOS, with OpenGL as the fallback: a glow
+# window misses refreshes while it scrolls, on ProMotion and 180 Hz displays
+# alike. Cargo merges this feature into the dependency above.
+fastframe-graphics = { git = "https://github.com/crmne/fastframe", tag = "v0.17.2", features = ["wgpu"] }
 apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
 # The application menus and Dock menu (src/mac_menu.rs). "exception" lets
 # src/mac_touchbar_crash_guard.rs catch a specific AppKit Objective-C
