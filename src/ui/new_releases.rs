@@ -111,9 +111,8 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
                     ui,
                     Icon::PlayFilled,
                     56.0,
-                    palette.accent,
-                    palette.accent_hover,
-                    palette.on_accent,
+                    &palette,
+                    false,
                     &gettext(locale, "Play"),
                 )
             })

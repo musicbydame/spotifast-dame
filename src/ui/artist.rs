@@ -527,20 +527,13 @@ fn artist_actions(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 18.0;
         if app.play_pending(&artist.uri) {
-            theme::circle_spinner(
-                ui,
-                56.0,
-                palette.accent,
-                palette.on_accent,
-                &gettext(locale, "Starting…"),
-            );
+            theme::circle_spinner(ui, 56.0, &palette, false, &gettext(locale, "Starting…"));
         } else if theme::circle_button(
             ui,
             Icon::PlayFilled,
             56.0,
-            palette.accent,
-            palette.accent_hover,
-            palette.on_accent,
+            &palette,
+            false,
             &gettext(locale, "Play"),
         )
         .clicked()

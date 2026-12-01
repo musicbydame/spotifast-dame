@@ -516,11 +516,12 @@ song, wherever the row sits.
 **Player bar visualizer** in **Settings > Appearance** shows the song moving
 behind the player bar's controls: **Spectrum** draws glowing bars from bass
 to treble with peaks that hang and fall, and **Waveform** draws the sound's
-wave as a glowing line. With **Colour from album art** on, both sweep from
-bass to treble across up to four colours read from the cover, its hues first
-and its greys after, so a black and white cover moves in grey; with it off,
-they take the accent colour. It follows the equalizer, not the volume, and moves only while the
-song plays on this computer. It is off by default. Clicking the player
+wave as a glowing line. The built-in Dame themes sweep from purple through
+pink to orange. In custom themes, both use the palette’s accent by default.
+With **Colour from album art** on, they sweep from bass to treble across up
+to four colours read from the cover, with hues first and greys after. The
+visualizer follows the equalizer and moves only while the song plays on this
+computer. The volume does not affect it. It is off by default. Clicking the player
 bar's empty space switches it, as Winamp's visualizer did: off, then
 Spectrum, then Waveform, then off again. **Frame rate** in **Settings >
 Appearance** sets how often it and the mini player's analyser draw: 30, 60

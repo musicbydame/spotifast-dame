@@ -578,7 +578,8 @@ songs for your account, which takes some listening, Home leaves the shelf out.
 ## Custom themes
 
 Spotifast Dame’s built-in light and dark palettes use Dame Master Hub’s
-Sunset Editorial colors. Custom palettes and system appearance are still
+Sunset Editorial colors, with a purple, pink and orange gradient in the
+main window and primary buttons. Custom palettes and system appearance are still
 available in Settings.
 
 Since 0.11.0, Spotifast puts eight palettes in the `themes` folder beside

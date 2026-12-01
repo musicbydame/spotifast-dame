@@ -86,6 +86,33 @@ impl Palette {
         }
     }
 
+    /// The Dame gradient belongs to the built-in palettes.
+    pub fn sunset(&self) -> Option<[Color32; 3]> {
+        if *self == Self::dark() {
+            Some([
+                Color32::from_rgb(0x7a, 0x5c, 0xff),
+                Color32::from_rgb(0xff, 0x5f, 0xa2),
+                Color32::from_rgb(0xff, 0xa2, 0x4d),
+            ])
+        } else if *self == Self::light() {
+            Some([
+                Color32::from_rgb(0x5b, 0x3f, 0xd6),
+                Color32::from_rgb(0xb0, 0x21, 0x6e),
+                Color32::from_rgb(0xe8, 0x62, 0x2e),
+            ])
+        } else {
+            None
+        }
+    }
+
+    pub fn shell_fill(&self, fill: Color32) -> Color32 {
+        if self.sunset().is_some() {
+            fill.gamma_multiply(0.25)
+        } else {
+            fill
+        }
+    }
+
     /// A colour derived from album art, softened so it can sit behind text.
     pub fn tint_from_art(&self, rgb: [u8; 3]) -> Color32 {
         let [r, g, b] = rgb.map(|c| c as f32 / 255.0);
@@ -657,13 +684,65 @@ pub fn logo(ui: &egui::Ui, center: egui::Pos2, diameter: f32) {
     );
 }
 
+pub(crate) fn sunset_button(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    radius: f32,
+    palette: &Palette,
+    hovered: bool,
+) -> bool {
+    let Some(stops) = palette.sunset() else {
+        return false;
+    };
+    let id = egui::Id::new(("dame-sunset-button", palette.dark));
+    let texture = ui
+        .ctx()
+        .data_mut(|data| data.get_temp::<egui::TextureHandle>(id));
+    let texture = texture.unwrap_or_else(|| {
+        let pixels = (0..=20)
+            .map(|x| {
+                let (left, right, fraction) = if x <= 11 {
+                    (stops[0], stops[1], x as f32 / 11.0)
+                } else {
+                    (stops[1], stops[2], (x - 11) as f32 / 9.0)
+                };
+                let color = left.lerp_to_gamma(right, fraction);
+                if palette.dark {
+                    color.lerp_to_gamma(Color32::WHITE, 0.12)
+                } else {
+                    color.lerp_to_gamma(Color32::BLACK, 0.20)
+                }
+            })
+            .collect();
+        let texture = ui.ctx().load_texture(
+            "dame-sunset-button",
+            egui::ColorImage::new([21, 1], pixels),
+            egui::TextureOptions::LINEAR,
+        );
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(id, texture.clone()));
+        texture
+    });
+    let tint = if hovered {
+        Color32::WHITE
+    } else {
+        Color32::from_gray(248)
+    };
+    ui.painter().add(
+        egui::epaint::RectShape::filled(rect, radius, tint).with_texture(
+            texture.id(),
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+        ),
+    );
+    true
+}
+
 pub fn circle_button(
     ui: &mut egui::Ui,
     icon: Icon,
     diameter: f32,
-    fill: Color32,
-    fill_hover: Color32,
-    icon_color: Color32,
+    palette: &Palette,
+    neutral: bool,
     tooltip: &str,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
@@ -674,8 +753,27 @@ pub fn circle_button(
         let hovered = response.hovered();
         let grow = if hovered { 1.05 } else { 1.0 };
         let radius = diameter / 2.0 * grow;
-        let fill = if hovered { fill_hover } else { fill };
-        ui.painter().circle_filled(rect.center(), radius, fill);
+        let gradient = sunset_button(
+            ui,
+            egui::Rect::from_center_size(rect.center(), Vec2::splat(radius * 2.0)),
+            radius,
+            palette,
+            hovered,
+        );
+        if !gradient {
+            let fill = match (neutral, hovered) {
+                (true, true) if palette.dark => Color32::WHITE,
+                (true, _) => palette.text,
+                (false, true) => palette.accent_hover,
+                (false, false) => palette.accent,
+            };
+            ui.painter().circle_filled(rect.center(), radius, fill);
+        }
+        let icon_color = if neutral && !gradient {
+            palette.window
+        } else {
+            palette.on_accent
+        };
         let icon_size = diameter * 0.46;
         let offset = play_glyph_offset(icon, icon_size);
         let icon_rect =
@@ -695,8 +793,8 @@ pub fn circle_button(
 pub fn circle_spinner(
     ui: &mut egui::Ui,
     diameter: f32,
-    fill: Color32,
-    spin: Color32,
+    palette: &Palette,
+    neutral: bool,
     tooltip: &str,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::hover());
@@ -708,8 +806,16 @@ pub fn circle_spinner(
         )
     });
     if ui.is_rect_visible(rect) {
-        ui.painter()
-            .circle_filled(rect.center(), diameter / 2.0, fill);
+        let gradient = sunset_button(ui, rect, diameter / 2.0, palette, false);
+        let (fill, spin) = if neutral && !gradient {
+            (palette.text, palette.window)
+        } else {
+            (palette.accent, palette.on_accent)
+        };
+        if !gradient {
+            ui.painter()
+                .circle_filled(rect.center(), diameter / 2.0, fill);
+        }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
             egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
         ));
@@ -746,7 +852,9 @@ pub fn pill_button(ui: &mut egui::Ui, palette: &Palette, label: &str, primary: b
             } else {
                 palette.accent
             };
-            ui.painter().rect_filled(rect, radius, fill);
+            if !sunset_button(ui, rect, radius, palette, hovered) {
+                ui.painter().rect_filled(rect, radius, fill);
+            }
         } else {
             let stroke_color = if hovered { palette.text } else { palette.dim };
             ui.painter().rect_stroke(
@@ -1031,6 +1139,50 @@ pub fn subtle(ui: &mut egui::Ui, palette: &Palette, label: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sunset_buttons_keep_all_three_hues_and_readable_labels() {
+        let luminance = |color: Color32| {
+            let rgb = egui::Rgba::from(color);
+            0.2126 * rgb.r() + 0.7152 * rgb.g() + 0.0722 * rgb.b()
+        };
+        for palette in [Palette::dark(), Palette::light()] {
+            let ctx = egui::Context::default();
+            let frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+                pill_button(ui, &palette, "Continue", true);
+            });
+            let gradient = frame
+                .textures_delta
+                .set
+                .values()
+                .flat_map(|items| items.iter())
+                .find_map(|delta| match &delta.image {
+                    egui::ImageData::Color(image) if image.size == [21, 1] => Some(image),
+                    _ => None,
+                })
+                .expect("primary button gradient");
+            let [purple, pink, orange] = [0, 11, 20].map(|i| gradient.pixels[i]);
+            assert!(purple.b() > purple.r());
+            assert!(pink.r() > pink.b() && pink.b() > pink.g());
+            assert!(orange.r() > orange.g() && orange.g() > orange.b());
+            for &pixel in &gradient.pixels {
+                let fill = luminance(pixel);
+                let ink = luminance(palette.on_accent);
+                let contrast = (fill.max(ink) + 0.05) / (fill.min(ink) + 0.05);
+                assert!(
+                    contrast >= 4.5,
+                    "{pixel:?} with {:?}: {contrast}",
+                    palette.on_accent
+                );
+            }
+        }
+        let custom = Palette {
+            accent: Color32::RED,
+            ..Palette::dark()
+        };
+        assert!(custom.sunset().is_none());
+        assert_eq!(custom.shell_fill(custom.panel), custom.panel);
+    }
 
     /// The logo drawn in the app is the app icon's own picture, not a
     /// disc in the theme's accent colour: it uploads the icon's pixels.

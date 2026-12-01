@@ -52,7 +52,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .show_separator_line(false)
         .frame(
             Frame::new()
-                .fill(fill)
+                .fill(palette.shell_fill(fill))
                 .inner_margin(Margin::symmetric(16, 0)),
         )
         .show(ui, |ui| {
@@ -121,7 +121,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// Draws the chosen spectrum or waveform of the song playing on this
-/// computer across `rect`, in colours drawn from the cover. It reads the
+/// computer across `rect`, in the active theme’s colours. It reads the
 /// same post-equalizer, pre-volume sound as the mini player's visualizer,
 /// so the volume never moves it. Returns whether it is still moving.
 fn visualizer(app: &mut App, ui: &egui::Ui, rect: Rect, now: Option<&NowPlaying>) -> bool {
@@ -130,7 +130,10 @@ fn visualizer(app: &mut App, ui: &egui::Ui, rect: Rect, now: Option<&NowPlaying>
     let mode = app.settings.player_bar_vis;
     let sounding = app.visualizer_sounding(now);
     let dark = ui.visuals().dark_mode;
-    let colours = vis_colours(app.now_playing_palette(), app.palette.accent, dark);
+    let colours = app.palette.sunset().map_or_else(
+        || vis_colours(app.now_playing_palette(), app.palette.accent, dark),
+        |stops| stops.map(|color| within_brightness(color, dark)).to_vec(),
+    );
     // Over a light bar the same colour paints more strongly, or white
     // would wash it out.
     let strength = if dark { 1.0 } else { LIGHT_STRENGTH };
@@ -796,8 +799,8 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
         theme::circle_spinner(
             &mut cell,
             36.0,
-            palette.text,
-            palette.window,
+            &palette,
+            true,
             &gettext(app.locale, "Loading…"),
         );
     } else {
@@ -806,19 +809,13 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
         } else {
             Icon::PlayFilled
         };
-        let hover = if palette.dark {
-            egui::Color32::WHITE
-        } else {
-            palette.text
-        };
         let mut cell = centered(ui, disc);
         if theme::circle_button(
             &mut cell,
             icon,
             36.0,
-            palette.text,
-            hover,
-            palette.window,
+            &palette,
+            true,
             &if playing {
                 gettext(app.locale, "Pause")
             } else {

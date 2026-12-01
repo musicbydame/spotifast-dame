@@ -351,22 +351,15 @@ pub fn actions_row(
                 Icon::PlayFilled
             };
             if app.play_pending(uri) {
-                theme::circle_spinner(
-                    ui,
-                    56.0,
-                    palette.accent,
-                    palette.on_accent,
-                    &gettext(locale, "Starting…"),
-                );
+                theme::circle_spinner(ui, 56.0, &palette, false, &gettext(locale, "Starting…"));
             } else if ui
                 .add_enabled_ui(context_here || can_start, |ui| {
                     theme::circle_button(
                         ui,
                         icon,
                         56.0,
-                        palette.accent,
-                        palette.accent_hover,
-                        palette.on_accent,
+                        &palette,
+                        false,
                         &if now_playing_here {
                             gettext(locale, "Pause")
                         } else {

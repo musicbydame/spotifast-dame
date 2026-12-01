@@ -43,6 +43,31 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     for path in winamp::dropped_skins(ctx) {
         app.actions.push(Action::InstallSkin(path));
     }
+    if app.palette.sunset().is_some() {
+        let rect = ui.max_rect();
+        let colors = if app.palette.dark {
+            [0x211d36, 0x392336, 0x382a27]
+        } else {
+            [0xded9ed, 0xf0d3e3, 0xf3ddce]
+        };
+        let [purple, pink, orange] = colors
+            .map(|rgb: u32| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8));
+        let left = rect.left();
+        let right = rect.right();
+        let middle = rect.center().y;
+        widgets::paint_vertical_gradient(
+            ui,
+            Rect::from_min_max(rect.min, egui::pos2(right, middle)),
+            purple,
+            pink,
+        );
+        widgets::paint_vertical_gradient(
+            ui,
+            Rect::from_min_max(egui::pos2(left, middle), rect.max),
+            pink,
+            orange,
+        );
+    }
     let signed_in = app.is_connected() && app.user.is_some();
     let connecting = matches!(app.auth, AuthStatus::Connecting | AuthStatus::Starting)
         || (app.is_connected() && app.user.is_none());
@@ -305,7 +330,7 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let tint = page_tint(app);
     egui::CentralPanel::default()
-        .frame(Frame::new().fill(palette.window))
+        .frame(Frame::new().fill(palette.shell_fill(palette.window)))
         .show(ui, |ui| {
             let rect = ui.max_rect();
             let page = app.page().clone();
@@ -556,7 +581,11 @@ fn header_wash(
 ) -> Option<(Color32, Color32)> {
     if let Some(art) = art {
         let strength = if overview { 0.45 } else { 0.85 };
-        return Some((blend(palette.window, art, strength), palette.window));
+        return Some(if palette.sunset().is_some() {
+            (art.gamma_multiply(strength * 0.16), Color32::TRANSPARENT)
+        } else {
+            (blend(palette.window, art, strength), palette.window)
+        });
     }
     (palette.tint.a() > 0).then_some((palette.tint, Color32::TRANSPARENT))
 }
@@ -831,8 +860,12 @@ mod tests {
         let art = Color32::from_rgb(0x50, 0x38, 0xc8);
         let (page, _) = header_wash(&palette, false, Some(art)).unwrap();
         let (overview, _) = header_wash(&palette, true, Some(art)).unwrap();
-        assert_eq!(page, blend(palette.window, art, 0.85));
-        assert_eq!(overview, blend(palette.window, art, 0.45));
+        assert_eq!(page, art.gamma_multiply(0.85 * 0.16));
+        assert_eq!(overview, art.gamma_multiply(0.45 * 0.16));
+        assert_eq!(
+            header_wash(&palette, false, Some(art)).unwrap().1,
+            Color32::TRANSPARENT
+        );
 
         palette.tint = Color32::from_black_alpha(24);
         assert_eq!(
@@ -841,8 +874,8 @@ mod tests {
         );
         assert_eq!(
             header_wash(&palette, false, Some(art)).unwrap().0,
-            page,
-            "art wins over the wash"
+            blend(palette.window, art, 0.85),
+            "custom palettes keep their artwork wash"
         );
     }
 

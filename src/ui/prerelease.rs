@@ -188,9 +188,13 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, data: &Prerelease) {
     }
     ui.add_space(48.0);
     ui.horizontal(|ui| {
-        let green = Color32::from_rgb(0x1e, 0xd7, 0x60);
+        let (accent, on_accent) = if palette.sunset().is_some() {
+            (palette.accent, palette.on_accent)
+        } else {
+            (Color32::from_rgb(0x1e, 0xd7, 0x60), Color32::BLACK)
+        };
         let saved = data.saved == Some(true);
-        let ink = if saved { palette.text } else { Color32::BLACK };
+        let ink = if saved { palette.text } else { on_accent };
         let save_label = if data.saving {
             gettext(locale, "Saving…")
         } else if data.saved == Some(true) {
@@ -215,7 +219,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, data: &Prerelease) {
             .add_enabled(
                 enabled,
                 egui::Button::new("")
-                    .fill(if saved { palette.surface } else { green })
+                    .fill(if saved { palette.surface } else { accent })
                     .stroke(if saved {
                         Stroke::new(1.0, palette.outline)
                     } else {
@@ -228,6 +232,9 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, data: &Prerelease) {
         save_button.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, save_label.as_ref())
         });
+        if enabled && !saved {
+            theme::sunset_button(ui, save_button.rect, 24.0, &palette, save_button.hovered());
+        }
         let label_left = save_button.rect.center().x - content_width / 2.0;
         let icon_left = label_left + label.size().x + 8.0;
         ui.painter().galley(
@@ -251,7 +258,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, data: &Prerelease) {
             },
             icon_rect,
             16.0,
-            if saved { green } else { ink },
+            if saved { accent } else { ink },
         );
         if save_button.clicked() {
             app.actions.push(Action::SetPrereleaseSaved {

@@ -2990,9 +2990,8 @@ pub fn card(
                     Icon::PlayFilled
                 },
                 44.0,
-                palette.accent,
-                palette.accent_hover,
-                palette.on_accent,
+                &palette,
+                false,
                 &gettext(app.locale, if playing { "Pause" } else { "Play" }),
             )
             .clicked();

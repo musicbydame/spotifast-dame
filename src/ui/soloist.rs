@@ -81,7 +81,7 @@ impl Stage {
 pub fn onboarding(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     egui::CentralPanel::default()
-        .frame(Frame::new().fill(palette.window))
+        .frame(Frame::new().fill(palette.shell_fill(palette.window)))
         .show(ui, |ui| {
             let rect = ui.max_rect();
             fastframe_titlebar::drag(

@@ -49,7 +49,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, connecting: bool) {
     let palette = app.palette;
     let ctx = ui.ctx().clone();
     egui::CentralPanel::default()
-        .frame(Frame::new().fill(palette.window))
+        .frame(Frame::new().fill(palette.shell_fill(palette.window)))
         .show(ui, |ui| {
             let rect = ui.max_rect();
             // The native double-click action belongs to the top bar, not the empty login background.

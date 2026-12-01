@@ -402,9 +402,8 @@ fn top_result(
                 &mut child,
                 Icon::PlayFilled,
                 48.0,
-                palette.accent,
-                palette.accent_hover,
-                palette.on_accent,
+                &palette,
+                false,
                 &gettext(app.locale, "Play"),
             )
             .clicked()
