@@ -1148,8 +1148,9 @@ mod tests {
         };
         for palette in [Palette::dark(), Palette::light()] {
             let ctx = egui::Context::default();
-            let frame = ctx.run_ui(egui::RawInput::default(), |ui| {
-                pill_button(ui, &palette, "Continue", true);
+            let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(100.0, 32.0));
+                assert!(sunset_button(ui, rect, 16.0, &palette, false));
             });
             let gradient = frame
                 .textures_delta
@@ -1160,7 +1161,9 @@ mod tests {
                     egui::ImageData::Color(image) if image.size == [21, 1] => Some(image),
                     _ => None,
                 })
-                .expect("primary button gradient");
+                .cloned();
+            frame.textures_delta.clear();
+            let gradient = gradient.expect("primary button gradient");
             let [purple, pink, orange] = [0, 11, 20].map(|i| gradient.pixels[i]);
             assert!(purple.b() > purple.r());
             assert!(pink.r() > pink.b() && pink.b() > pink.g());
