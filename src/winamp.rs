@@ -161,6 +161,8 @@ pub struct WinampState {
     /// The sound on its way out, for the visualiser.
     pub tap: Arc<AudioTap>,
     pub analyser: Analyser,
+    /// Independent wide-band analyser for native spectrographs in the miniplayer.
+    pub bar_analyser: crate::vis::WideAnalyser,
     /// The equalizer as the player's thread reads it.
     pub eq: crate::eq::SharedEq,
     /// The playlist window: its first visible row, the row clicked, the
@@ -311,6 +313,7 @@ impl WinampState {
             },
             tap,
             analyser: Analyser::default(),
+            bar_analyser: crate::vis::WideAnalyser::default(),
             eq,
             playlist_scroll: 0,
             playlist_selection: std::collections::HashSet::new(),
@@ -406,7 +409,7 @@ impl WinampState {
             [bitmap.width as usize, bitmap.height as usize],
             &bitmap.rgba,
         );
-        let handle = ctx.load_texture("wmp-picture", image, egui::TextureOptions::NEAREST);
+        let handle = ctx.load_texture("wmp-picture", image, egui::TextureOptions::LINEAR);
         let id = handle.id();
         self.wmp_texture_bytes += bitmap.rgba.len();
         self.wmp_textures.insert(

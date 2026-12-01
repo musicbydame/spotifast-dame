@@ -86,6 +86,32 @@ pub struct TextPaint {
     pub wrap: bool,
 }
 
+/// Optional native spectrograph style requested by an `<EFFECTS>` element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectsStyle {
+    Vellum,
+    Occultation,
+    LongExposure,
+    Spectrum,
+    Waveform,
+    /// Mirrors the main player bar's active visualizer setting.
+    PlayerBar,
+}
+
+impl EffectsStyle {
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "vellum" => Some(Self::Vellum),
+            "occultation" => Some(Self::Occultation),
+            "long-exposure" | "long_exposure" | "longexposure" => Some(Self::LongExposure),
+            "spectrum" => Some(Self::Spectrum),
+            "waveform" => Some(Self::Waveform),
+            "player-bar" | "player_bar" | "playerbar" => Some(Self::PlayerBar),
+            _ => None,
+        }
+    }
+}
+
 pub enum Paint {
     Picture {
         picture: Arc<Picture>,
@@ -113,6 +139,8 @@ pub enum Paint {
     Effects {
         area: Box2,
         alpha: u8,
+        style: Option<EffectsStyle>,
+        dark: Option<bool>,
         clip: Clip,
     },
     /// A slim strip of the sound, for an `effects` element with `wave`.
@@ -197,7 +225,7 @@ impl Painter<'_> {
             match self.view.elements[id].kind {
                 Kind::Playlist | Kind::ListBox => self.list(id, area, &inside),
                 Kind::Video => self.video(id, area, &inside),
-                _ => self.effects(area, alpha, &inside),
+                _ => self.effects(id, area, alpha, &inside),
             }
         }
         // Popups sit over everything in the window.
@@ -252,7 +280,7 @@ impl Painter<'_> {
                 if self.view.elements[id].flag("windowed", false) {
                     self.on_top.push((id, area, alpha, clip.clone()));
                 } else {
-                    self.effects(area, alpha, clip);
+                    self.effects(id, area, alpha, clip);
                 }
             }
             Kind::Video => {
@@ -269,22 +297,48 @@ impl Painter<'_> {
         }
     }
 
-    fn effects(&mut self, area: Box2, alpha: f64, clip: &Clip) {
+    fn effects(&mut self, id: ElementId, area: Box2, alpha: f64, clip: &Clip) {
         // A skin fades the sub-view it is in out to show what is under it.
         let alpha = alpha as u8;
         if alpha == 0 {
             return;
         }
-        // Visualisations draw on black.
-        self.out.push(Paint::Fill {
-            area,
-            color: [0, 0, 0],
-            alpha,
-            clip: clip.clone(),
+        let element = &self.view.elements[id];
+        let style = element.str("style").as_deref().and_then(EffectsStyle::parse);
+        let dark = element.str("appearance").and_then(|v| {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "dark" => Some(true),
+                "light" => Some(false),
+                _ => None,
+            }
         });
+        let bg_none = element
+            .str("backgroundcolor")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("none"));
+        // Classic WMP visualisations draw on black; skins with an explicit
+        // `backgroundColor="none"` or native spectrograph `style` draw over
+        // their own card surface.
+        if !bg_none && style.is_none() {
+            let color = element.color("backgroundcolor").unwrap_or([0, 0, 0]);
+            self.out.push(Paint::Fill {
+                area,
+                color,
+                alpha,
+                clip: clip.clone(),
+            });
+        } else if let Some(color) = element.color("backgroundcolor") {
+            self.out.push(Paint::Fill {
+                area,
+                color,
+                alpha,
+                clip: clip.clone(),
+            });
+        }
         self.out.push(Paint::Effects {
             area,
             alpha,
+            style,
+            dark,
             clip: clip.clone(),
         });
     }

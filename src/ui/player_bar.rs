@@ -120,6 +120,107 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
 }
 
+/// Draws one of the main app's native visualizers inside the miniplayer's
+/// dedicated visualizer box, using the miniplayer's own analyser and exposure
+/// state so both windows stay independent. Returns whether it is still moving.
+pub(crate) fn draw_miniplayer_visualizer(
+    app: &mut App,
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    mode: crate::settings::PlayerBarVis,
+    dark: bool,
+    now: std::time::Instant,
+) -> bool {
+    use crate::settings::PlayerBarVis;
+    use crate::vis;
+    const MINIPLAYER_EXPOSURE_ID: &str = "miniplayer-exposure";
+
+    let now_playing = app.now_playing();
+    let sounding = app.visualizer_sounding(now_playing.as_ref());
+    let theme_palette = if dark {
+        theme::Palette::dark()
+    } else {
+        theme::Palette::light()
+    };
+    let dame: Vec<Color32> = theme_palette
+        .sunset()
+        .expect("built-in palettes carry the Dame gradient")
+        .into_iter()
+        .collect();
+    // Dedicated visualizer region (no text over it), so slightly fuller contrast.
+    let strength = if dark { 1.25 } else { 1.55 };
+
+    match mode {
+        PlayerBarVis::Off => false,
+        PlayerBarVis::Spectrum => {
+            if !sounding && app.winamp.bar_analyser.settled() {
+                return false;
+            }
+            let samples = if sounding {
+                app.winamp
+                    .tap
+                    .window(vis::WIDE_SAMPLES, app.visualizer_lag())
+            } else {
+                Vec::new()
+            };
+            let levels = app.winamp.bar_analyser.step(&samples, now);
+            let peaks = app.winamp.bar_analyser.peaks();
+            spectrum(painter, rect, &levels, &peaks, &dame, strength);
+            sounding || !app.winamp.bar_analyser.settled()
+        }
+        PlayerBarVis::Vellum | PlayerBarVis::Occultation | PlayerBarVis::LongExposure => {
+            let fading = ui.ctx().data(|data| {
+                data.get_temp::<Exposure>(egui::Id::new(MINIPLAYER_EXPOSURE_ID))
+                    .is_some_and(|state| state.fading())
+            });
+            if !sounding && app.winamp.bar_analyser.settled() && !fading {
+                return false;
+            }
+            let samples = if sounding {
+                app.winamp
+                    .tap
+                    .window(vis::WIDE_SAMPLES, app.visualizer_lag())
+            } else {
+                Vec::new()
+            };
+            let levels = app.winamp.bar_analyser.step(&samples, now);
+            let peaks = app.winamp.bar_analyser.peaks();
+            let fading = exposure(
+                ui.ctx(),
+                painter,
+                rect,
+                &levels,
+                &peaks,
+                &dame,
+                strength,
+                mode,
+                now,
+                MINIPLAYER_EXPOSURE_ID,
+            );
+            sounding || !app.winamp.bar_analyser.settled() || fading
+        }
+        PlayerBarVis::Waveform => {
+            if !sounding {
+                return false;
+            }
+            let count = (rect.width() / 4.0).clamp(48.0, 200.0) as usize;
+            let samples = app
+                .winamp
+                .tap
+                .window(count * vis::SCOPE_STEP, app.visualizer_lag());
+            waveform(
+                painter,
+                rect,
+                &vis::scope_line(&samples, count),
+                &dame,
+                strength,
+            );
+            true
+        }
+    }
+}
+
 /// Draws the chosen spectrum or waveform of the song playing on this
 /// computer across `rect`, in the active theme’s colours. It reads the
 /// same post-equalizer, pre-volume sound as the mini player's visualizer,
@@ -200,6 +301,7 @@ fn visualizer(app: &mut App, ui: &egui::Ui, rect: Rect, now: Option<&NowPlaying>
                 strength,
                 mode,
                 now,
+                EXPOSURE_ID,
             );
             sounding || !app.player_bar_analyser.settled() || fading
         }
@@ -616,6 +718,7 @@ fn exposure(
     strength: f32,
     mode: crate::settings::PlayerBarVis,
     now: std::time::Instant,
+    exposure_id: &'static str,
 ) -> bool {
     use crate::settings::PlayerBarVis;
     let points = (rect.width() / 4.0).clamp(64.0, 400.0) as usize;
@@ -634,7 +737,7 @@ fn exposure(
     let bass = levels.iter().take(levels.len() / 8).sum::<f32>() / (levels.len() / 8).max(1) as f32;
     let flashes = !crate::motion::reduced(ctx);
     let (trails, afterglow, flash, fading) = ctx.data_mut(|data| {
-        let state = data.get_temp_mut_or_default::<Exposure>(egui::Id::new(EXPOSURE_ID));
+        let state = data.get_temp_mut_or_default::<Exposure>(egui::Id::new(exposure_id));
         state.step(levels, bass, now, flashes);
         if mode == PlayerBarVis::LongExposure
             && state

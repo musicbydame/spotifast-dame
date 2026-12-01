@@ -15,10 +15,10 @@ use egui::{
 use crate::app::App;
 use crate::i18n::gettext;
 use crate::model::Action;
-use crate::settings::VisMode;
+use crate::settings::{PlayerBarVis, VisMode};
 use crate::skin::wmp::Box2;
 use crate::skin::wmp::live::{Edge, WindowCommand};
-use crate::skin::wmp::paint::{Paint, TextPaint};
+use crate::skin::wmp::paint::{EffectsStyle, Paint, TextPaint};
 use crate::skin::wmp::runtime::{Input, Modifiers, Runtime};
 use crate::vis;
 
@@ -59,11 +59,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if let Some(key) = primary {
         draw_view(app, &mut runtime, ui, key, true);
     }
-    let others: Vec<(u32, (f64, f64), String)> = runtime
+    let others: Vec<(u32, (f64, f64), f32, String)> = runtime
         .views
         .iter()
         .filter(|view| view.state.windowed() && Some(view.state.key) != primary)
-        .map(|view| (view.state.key, view.state.size(), view.state.id.clone()))
+        .map(|view| {
+            let ratio = view.state.elements[view.state.root]
+                .num("pixelratio", 1.0)
+                .clamp(1.0, 4.0) as f32;
+            (view.state.key, view.state.size(), ratio, view.state.id.clone())
+        })
         .collect();
     #[cfg(target_os = "linux")]
     {
@@ -74,9 +79,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             crate::hyprland::bare_skin_windows();
         }
     }
-    let unit = unit(app, &ctx);
-    for (key, (width, height), title) in others {
-        let size = vec2(width as f32, height as f32) * unit;
+    let base_unit = unit(app, &ctx);
+    for (key, (width, height), ratio, title) in others {
+        let size = vec2(width as f32, height as f32) * (base_unit / ratio);
         let builder = ViewportBuilder::default()
             .with_title(title)
             .with_decorations(false)
@@ -97,10 +102,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
 fn draw_view(app: &mut App, runtime: &mut Runtime, ui: &mut Ui, key: u32, primary: bool) {
     let ctx = ui.ctx().clone();
-    let unit = unit(app, &ctx);
+    let base_unit = unit(app, &ctx);
     let Some(view) = runtime.view(key) else {
         return;
     };
+    let pixel_ratio = view.state.elements[view.state.root]
+        .num("pixelratio", 1.0)
+        .clamp(1.0, 4.0) as f32;
+    let unit = base_unit / pixel_ratio;
     let (width, height) = view.state.size();
     let resizing = view.state.resizing;
     let origin = ui.max_rect().min;
@@ -134,7 +143,7 @@ fn draw_view(app: &mut App, runtime: &mut Runtime, ui: &mut Ui, key: u32, primar
     // Right-click for the menu; everything else is the skin's.
     let window = Rect::from_min_size(origin, wanted);
     let background = ui.interact(window, Id::new(("wmp-window", key)), Sense::click());
-    let menu_scale = unit.max(2.0);
+    let menu_scale = base_unit.max(2.0);
     let skin = app.winamp.skin.clone();
     menu(
         egui::Popup::context_menu(&background),
@@ -475,7 +484,13 @@ fn draw(app: &mut App, ui: &mut Ui, paint: &Paint, origin: Pos2, unit: f32, now:
             draw_text(ui, text, clip, origin, unit);
             false
         }
-        Paint::Effects { area, alpha, clip } => {
+        Paint::Effects {
+            area,
+            alpha,
+            style,
+            dark,
+            clip,
+        } => {
             let rect = world(*area, origin, unit);
             #[cfg(feature = "milkdrop")]
             let waiting = {
@@ -502,6 +517,39 @@ fn draw(app: &mut App, ui: &mut Ui, paint: &Paint, origin: Pos2, unit: f32, now:
             };
             #[cfg(not(feature = "milkdrop"))]
             let waiting = false;
+            if let Some(style) = *style {
+                if *alpha < 128 {
+                    return waiting;
+                }
+                let mode = match app.settings.vis {
+                    VisMode::Off => PlayerBarVis::Off,
+                    VisMode::Scope => PlayerBarVis::Waveform,
+                    VisMode::Bars => match style {
+                        EffectsStyle::Vellum => PlayerBarVis::Vellum,
+                        EffectsStyle::Occultation => PlayerBarVis::Occultation,
+                        EffectsStyle::LongExposure => PlayerBarVis::LongExposure,
+                        EffectsStyle::Spectrum => PlayerBarVis::Spectrum,
+                        EffectsStyle::Waveform => PlayerBarVis::Waveform,
+                        EffectsStyle::PlayerBar => match app.settings.player_bar_vis {
+                            PlayerBarVis::Off => PlayerBarVis::Spectrum,
+                            active => active,
+                        },
+                    },
+                };
+                let bounds = clip
+                    .iter()
+                    .fold(Rect::NOTHING, |all, box2| {
+                        all.union(world(*box2, origin, unit))
+                    })
+                    .intersect(ui.clip_rect())
+                    .intersect(rect);
+                let painter = ui.painter().with_clip_rect(bounds);
+                let is_dark = dark.unwrap_or_else(|| ui.visuals().dark_mode);
+                let moving = super::super::player_bar::draw_miniplayer_visualizer(
+                    app, ui, &painter, rect, mode, is_dark, now,
+                );
+                return moving || waiting;
+            }
             let (shapes, moving) = effect_shapes(app, rect, unit, now);
             // Bars have no alpha of their own: past halfway through a fade.
             if *alpha >= 128 {
@@ -604,8 +652,10 @@ fn draw_text(ui: &Ui, text: &TextPaint, clip: &[Box2], origin: Pos2, unit: f32) 
         };
         let at = anchor.anchor_size(pos2(x, rect.min.y), galley.size());
         let size = galley.size();
-        // Whole pixels keep small type sharp.
-        let start = pos2((at.min.x - text.scroll * unit).round(), at.min.y.round());
+        // Snap to physical pixels so small type stays crisp at any scale.
+        let ppp = ui.ctx().pixels_per_point();
+        let snap = |v: f32| (v * ppp).round() / ppp;
+        let start = pos2(snap(at.min.x - text.scroll * unit), snap(at.min.y));
         painter.galley(start, galley.clone(), color);
         if text.scroll != 0.0 {
             let gap = 25.0 * unit;
