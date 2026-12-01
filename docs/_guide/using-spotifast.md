@@ -524,8 +524,8 @@ song, wherever the row sits.
 behind the player bar's controls: **Spectrum** draws glowing bars from bass
 to treble with peaks that hang and fall, and **Waveform** draws the sound's
 wave as a glowing line. The built-in Dame themes sweep from purple through
-pink to orange. In custom themes, both use the palette’s accent by default.
-With **Colour from album art** on, they sweep from bass to treble across up
+pink to orange. In custom themes, both use the palette’s accent when
+**Colour from album art** is off. With it on, they sweep across up
 to four colours read from the cover, with hues first and greys after. The
 visualizer follows the equalizer and moves only while the song plays on this
 computer. The volume does not affect it. It is off by default. Clicking the player
