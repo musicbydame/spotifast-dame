@@ -2048,8 +2048,7 @@ impl App {
         if device.id.is_some() && device.id == self.local_device_id {
             return false;
         }
-        (self.stopped_soloist_device_id.is_some()
-            && device.id == self.stopped_soloist_device_id)
+        (self.stopped_soloist_device_id.is_some() && device.id == self.stopped_soloist_device_id)
             || (!device.name.is_empty()
                 && self.stopped_soloist_name.as_deref() == Some(device.name.as_str()))
     }
@@ -6487,6 +6486,8 @@ impl App {
         if let Some(mut playlists) = playlists
             && self.library.playlists.get().is_none()
         {
+            // Caches written before DJ was left out still hold it.
+            playlists.retain(|playlist| playlist.uri != crate::made_for_you::UNSUPPORTED_DJ_URI);
             for playlist in &mut playlists {
                 self.reconcile_playlist_cover(&playlist.id, &mut playlist.images);
             }
@@ -9050,8 +9051,11 @@ impl App {
             } if generation != self.library.playlists_generation
                 || (offset > 0 && self.library.playlists_asked != Some(offset)) => {}
             ApiResponse::MyPlaylists { offset, result, .. } => match result {
-                Ok(page) => {
+                Ok(mut page) => {
                     self.library.playlists_asked = None;
+                    // Nothing can play a saved DJ, not even Soloist, so it gets no row.
+                    page.items
+                        .retain(|playlist| playlist.uri != crate::made_for_you::UNSUPPORTED_DJ_URI);
                     let next_offset = page.next_offset();
                     let shown = match &mut self.library.playlists_incoming {
                         Some(incoming) => {
@@ -18034,6 +18038,27 @@ mod tests {
 
     fn playlist_ids(ids: &[&str]) -> Option<Vec<String>> {
         Some(ids.iter().map(|id| (*id).to_string()).collect())
+    }
+
+    /// A saved Spotify DJ cannot play through librespot or Soloist, so the
+    /// library leaves it out, and the page it came on still counts toward
+    /// the next one.
+    #[test]
+    fn a_saved_dj_gets_no_library_row() {
+        let mut app = headless_app();
+        app.backend.set_offline(true);
+        app.load_playlists();
+        let generation = app.library.playlists_generation;
+        let dj = crate::made_for_you::UNSUPPORTED_DJ_URI
+            .strip_prefix("spotify:playlist:")
+            .unwrap();
+        app.handle_api(ApiResponse::MyPlaylists {
+            offset: 0,
+            generation,
+            result: Ok(playlist_page(&["a", dj], 0, 3)),
+        });
+        assert_eq!(listed_playlists(&app), playlist_ids(&["a"]));
+        assert_eq!(app.library.playlists_asked, Some(2));
     }
 
     /// Spotify's Web API lists some of its own playlists, "This Is" ones
