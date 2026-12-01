@@ -874,7 +874,11 @@ Spotifast downloads it directly from Spotify, stores its personal key in the
 system credential store, and starts one child with a loopback-only WebSocket.
 The device must appear in the signed-in account's Spotify device list before
 local control is enabled. For the first twenty seconds after Soloist signs in,
-Spotifast asks for that list once a second, then every twelve seconds. Basic
+Spotifast asks for that list once a second, then every twelve seconds. If
+Spotify answers that the Development Mode quota is exhausted, automatic device
+list retries pause until you refresh the device list or retry Soloist. Turning
+off Soloist clears stale playback state for that stopped player and restores
+the built-in player. Basic
 commands and state use the local API; collection starts keep their offset
 through the existing playback request.
 Library and metadata connections remain available through the existing Web

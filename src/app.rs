@@ -546,6 +546,11 @@ pub struct App {
     pub soloist_onboarding: crate::settings::SoloistOnboarding,
     pub soloist_key: String,
     pub soloist_device_id: Option<String>,
+    /// The last verified device ID and name of this process's Soloist child,
+    /// kept after it stops so lagging Web API snapshots for that dead player
+    /// cannot hijack playback away from the built-in player.
+    stopped_soloist_device_id: Option<String>,
+    stopped_soloist_name: Option<String>,
     pub soloist_update: Option<String>,
     soloist_select: bool,
     /// When `soloist_status` last became what it is now.
@@ -606,6 +611,9 @@ pub struct App {
     /// then looked for at the usual pace, not once a second, so a failing
     /// read does not stack up one error toast after another.
     devices_failed: bool,
+    /// Spotify refused the device list because the Development Mode quota is
+    /// exhausted. Pause automatic retries until the user refreshes or retries.
+    devices_quota_exhausted: bool,
     pub selected_device: Option<String>,
     pub queue: Loadable<Queue>,
     queue_fetched_at: Option<Instant>,
@@ -1352,6 +1360,8 @@ impl App {
             soloist_onboarding,
             soloist_key: String::new(),
             soloist_device_id: None,
+            stopped_soloist_device_id: None,
+            stopped_soloist_name: None,
             soloist_update: None,
             soloist_select: false,
             soloist_status_at: Instant::now(),
@@ -1383,6 +1393,7 @@ impl App {
             output_devices: Loadable::NotLoaded,
             devices_fetched_at: None,
             devices_failed: false,
+            devices_quota_exhausted: false,
             selected_device: None,
             queue: match &session.last_track {
                 Some(current) if !session.last_queue_rows.is_empty() => {
@@ -2030,6 +2041,19 @@ impl App {
             .filter(|remote| remote.received_at.elapsed() < REMOTE_FRESH)
     }
 
+    fn is_stopped_soloist_device(&self, device: &Device) -> bool {
+        if self.settings.soloist_enabled {
+            return false;
+        }
+        if device.id.is_some() && device.id == self.local_device_id {
+            return false;
+        }
+        (self.stopped_soloist_device_id.is_some()
+            && device.id == self.stopped_soloist_device_id)
+            || (!device.name.is_empty()
+                && self.stopped_soloist_name.as_deref() == Some(device.name.as_str()))
+    }
+
     /// Playback on another device, playing or holding a song to resume. The
     /// Web API reports a Sonos without its device id.
     fn remote_elsewhere(&self) -> Option<&RemoteSnapshot> {
@@ -2038,7 +2062,11 @@ impl App {
             let is_local = device
                 .and_then(|device| device.id.as_deref())
                 .is_some_and(|id| Some(id) == self.local_device_id.as_deref());
-            !is_local && (remote.state.is_playing || remote.state.item.is_some())
+            let is_stopped_soloist =
+                device.is_some_and(|device| self.is_stopped_soloist_device(device));
+            !is_local
+                && !is_stopped_soloist
+                && (remote.state.is_playing || remote.state.item.is_some())
         })
     }
 
@@ -3366,19 +3394,29 @@ impl App {
     }
 
     fn clear_soloist_target(&mut self) {
-        let Some(id) = self.soloist_device_id.take() else {
-            return;
-        };
-        if self.selected_device.as_deref() == Some(id.as_str()) {
+        if let Some(id) = self.soloist_device_id.take() {
+            self.stopped_soloist_device_id = Some(id);
+        }
+        if let crate::soloist::Status::Ready { name, .. }
+        | crate::soloist::Status::Pairing { name, .. } = &self.soloist_status
+        {
+            self.stopped_soloist_name = Some(name.clone());
+        }
+        let matches_id = |id: &str| self.stopped_soloist_device_id.as_deref() == Some(id);
+        if self.selected_device.as_deref().is_some_and(matches_id) {
             self.selected_device = None;
         }
-        if self
+        let matches_remote = self
             .remote
             .as_ref()
             .and_then(|remote| remote.state.device.as_ref())
-            .and_then(|device| device.id.as_deref())
-            == Some(id.as_str())
-        {
+            .is_some_and(|device| {
+                device.id.as_deref().is_some_and(matches_id)
+                    || (!device.name.is_empty()
+                        && device.id != self.local_device_id
+                        && self.stopped_soloist_name.as_deref() == Some(device.name.as_str()))
+            });
+        if matches_remote {
             self.remote = None;
             self.remote_poll_seq += 1;
             self.remote_poll_pending = false;
@@ -3411,8 +3449,11 @@ impl App {
                 if matches!(status, Status::NeedsKey) {
                     self.soloist_give_up();
                 }
+                if let Status::Ready { name, .. } | Status::Pairing { name, .. } = &status {
+                    self.stopped_soloist_name = Some(name.clone());
+                }
                 self.soloist_status = status;
-                if ready {
+                if ready && !self.devices_quota_exhausted {
                     self.devices_fetched_at = None;
                     self.refresh_devices();
                 }
@@ -3430,7 +3471,7 @@ impl App {
             Update::RolledBack => self.toast(gettext(self.locale, "Spotify's new Soloist build kept crashing on this computer, so Spotifast went back to the previous one.")),
             Update::Registered => {
                 // Read the device list now rather than on the next retry.
-                if self.soloist_device_id.is_none() {
+                if self.soloist_device_id.is_none() && !self.devices_quota_exhausted {
                     self.devices_fetched_at = None;
                 }
             }
@@ -3508,6 +3549,9 @@ impl App {
         let device = (matching.len() == 1).then(|| matching[0].clone());
         let newly_bound = self.soloist_device_id.is_none();
         self.soloist_device_id = device.as_ref().and_then(|device| device.id.clone());
+        if let Some(id) = &self.soloist_device_id {
+            self.stopped_soloist_device_id = Some(id.clone());
+        }
         self.backend.send(Command::SoloistDevice(device));
         if newly_bound && let Some(id) = self.soloist_device_id.clone() {
             self.soloist_settled = true;
@@ -3572,6 +3616,9 @@ impl App {
             AuthStatus::SignedOut => {
                 self.soloist_key.clear();
                 self.soloist_device_id = None;
+                self.stopped_soloist_device_id = None;
+                self.stopped_soloist_name = None;
+                self.devices_quota_exhausted = false;
                 self.soloist_status = crate::soloist::Status::Off;
                 self.soloist_audio = false;
                 self.soloist_update = None;
@@ -4845,6 +4892,7 @@ impl App {
             };
             if (self.show_devices || awaited)
                 && !self.devices_loading
+                && !self.devices_quota_exhausted
                 && self
                     .devices_fetched_at
                     .is_none_or(|at| at.elapsed() > fresh)
@@ -8527,6 +8575,8 @@ impl App {
                 self.devices_loading = false;
                 self.devices_fetched_at = Some(Instant::now());
                 self.devices_failed = result.is_err();
+                self.devices_quota_exhausted =
+                    matches!(&result, Err(crate::api::ApiError::QuotaExhausted));
                 match result {
                     Ok(devices) => {
                         self.devices = devices;
@@ -8593,6 +8643,13 @@ impl App {
                 self.remote_poll_pending = false;
                 match result {
                     Ok(mut state) => {
+                        if state
+                            .as_ref()
+                            .and_then(|state| state.device.as_ref())
+                            .is_some_and(|device| self.is_stopped_soloist_device(device))
+                        {
+                            state = None;
+                        }
                         if let Some(pushed) = &self.pushed_remote_volume
                             && state
                                 .as_ref()
@@ -13612,6 +13669,7 @@ impl App {
                 }
             }
             Action::RefreshDevices => {
+                self.devices_quota_exhausted = false;
                 self.devices_fetched_at = None;
                 self.refresh_devices();
                 self.backend.send(Command::DiscoverReceivers);
@@ -14083,6 +14141,19 @@ impl App {
                 self.clear_play_pending();
                 self.supersede_play_search();
                 self.settings.soloist_enabled = enabled;
+                self.devices_quota_exhausted = false;
+                if !enabled {
+                    let stopped_id = self.stopped_soloist_device_id.clone();
+                    let stopped_name = self.stopped_soloist_name.clone();
+                    let local_id = self.local_device_id.clone();
+                    self.devices.retain(|device| {
+                        let same_id = stopped_id.is_some() && device.id == stopped_id;
+                        let same_name = !device.name.is_empty()
+                            && device.id != local_id
+                            && stopped_name.as_deref() == Some(device.name.as_str());
+                        !same_id && !same_name
+                    });
+                }
                 self.soloist_audio = false;
                 self.mark_settings_dirty();
                 self.soloist_select = enabled;
@@ -15119,6 +15190,7 @@ impl App {
     fn soloist_device_awaited(&self) -> bool {
         matches!(self.soloist_status, crate::soloist::Status::Ready { .. })
             && self.soloist_device_id.is_none()
+            && !self.devices_quota_exhausted
     }
 
     /// Whether to look again within `SOLOIST_DEVICE_RETRY` for a Soloist
@@ -24705,6 +24777,132 @@ mod tests {
             assert_eq!(app.selected_device.is_some(), id == "speaker");
             assert_eq!(app.remote_poll_seq, seq + u64::from(id == "soloist"));
         }
+    }
+
+    #[test]
+    fn soloist_device_discovery_stops_polling_after_quota_exhausted() {
+        use crate::soloist::{Status, Update};
+        let ctx = egui::Context::default();
+        let mut app = test_app("soloist-quota-stop");
+        app.backend.set_offline(true);
+        app.auth = AuthStatus::Connected {
+            username: "listener".into(),
+        };
+        app.settings.soloist_enabled = true;
+        app.on_soloist(Update::Status(Status::Ready {
+            name: "Spotifast Soloist (11223344)".into(),
+            version: "test".into(),
+            expires: u64::MAX,
+        }));
+        assert!(app.devices_loading);
+        app.handle_api(ApiResponse::Devices(Err(
+            crate::api::ApiError::QuotaExhausted,
+        )));
+        assert!(!app.devices_loading);
+        assert!(!app.soloist_device_awaited());
+        app.devices_fetched_at = Some(Instant::now() - DEVICES_FRESH * 2);
+        app.on_soloist(Update::Registered);
+        app.tick(&ctx);
+        assert!(
+            !app.devices_loading,
+            "quota exhaustion must stop automatic device polling"
+        );
+        app.apply(Action::RefreshDevices, &ctx);
+        assert!(
+            app.devices_loading,
+            "explicit refresh still retries device discovery"
+        );
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn turning_off_soloist_restores_local_playback_over_lagging_soloist_state() {
+        use crate::soloist::{Status, Update};
+        let ctx = egui::Context::default();
+        let mut app = test_app("soloist-off-local");
+        app.backend.set_offline(true);
+        app.auth = AuthStatus::Connected {
+            username: "listener".into(),
+        };
+        app.local_ready = true;
+        app.local.connected = true;
+        app.local_device_id = Some("built-in".into());
+        app.settings.soloist_enabled = true;
+        app.on_soloist(Update::Status(Status::Ready {
+            name: "Spotifast Soloist (abcd1234)".into(),
+            version: "test".into(),
+            expires: u64::MAX,
+        }));
+        app.devices = vec![Device {
+            id: Some("own-soloist".into()),
+            name: "Spotifast Soloist (abcd1234)".into(),
+            ..Default::default()
+        }];
+        app.bind_soloist_device();
+        app.selected_device = Some("own-soloist".into());
+        app.apply(Action::SetSoloist(false), &ctx);
+        assert!(matches!(app.target(), Target::Local));
+        let seq = app.remote_poll_seq;
+        app.handle_api(ApiResponse::PlaybackState {
+            seq,
+            result: Ok(Some(PlaybackState {
+                device: Some(Device {
+                    id: Some("own-soloist".into()),
+                    name: "Spotifast Soloist (abcd1234)".into(),
+                    ..Default::default()
+                }),
+                is_playing: false,
+                item: Some(PlayableItem::Track(album_queue_track("t1"))),
+                ..Default::default()
+            })),
+        });
+        assert!(app.remote.is_none());
+        assert!(matches!(app.target(), Target::Local));
+
+        // Even when Soloist was never bound (e.g. device list failed with
+        // quota exhausted), turning it off clears a snapshot matching its name.
+        app.settings.soloist_enabled = true;
+        app.soloist_device_id = None;
+        app.stopped_soloist_device_id = None;
+        app.on_soloist(Update::Status(Status::Ready {
+            name: "Spotifast Soloist (99887766)".into(),
+            version: "test".into(),
+            expires: u64::MAX,
+        }));
+        app.remote = Some(RemoteSnapshot {
+            state: PlaybackState {
+                device: Some(Device {
+                    id: Some("unbound-soloist".into()),
+                    name: "Spotifast Soloist (99887766)".into(),
+                    ..Default::default()
+                }),
+                is_playing: false,
+                item: Some(PlayableItem::Track(album_queue_track("t2"))),
+                ..Default::default()
+            },
+            received_at: Instant::now(),
+        });
+        app.apply(Action::SetSoloist(false), &ctx);
+        assert!(app.remote.is_none());
+        assert!(matches!(app.target(), Target::Local));
+
+        // A genuinely different remote device is still respected.
+        let seq = app.remote_poll_seq;
+        app.handle_api(ApiResponse::PlaybackState {
+            seq,
+            result: Ok(Some(PlaybackState {
+                device: Some(Device {
+                    id: Some("speaker".into()),
+                    name: "Living room".into(),
+                    ..Default::default()
+                }),
+                is_playing: true,
+                item: Some(PlayableItem::Track(album_queue_track("t3"))),
+                ..Default::default()
+            })),
+        });
+        assert!(matches!(app.target(), Target::Remote(Some(ref id)) if id == "speaker"));
+        app.backend.shutdown();
     }
 
     fn test_app(name: &str) -> App {

@@ -959,7 +959,7 @@ pub(super) fn settings(
     });
     filtered_row(ui, &palette, needle, section, &rows[TURN_OFF], |ui| {
         if theme::pill_button(ui, &palette, &gettext(locale, "Turn off"), false).clicked() {
-            app.actions.push(Action::SetSoloist(false));
+            app.actions.push(Action::UseBuiltInPlayer);
         }
     });
     if needle.is_empty() {
