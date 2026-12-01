@@ -3712,10 +3712,13 @@ impl App {
 
     /// Local playback's session reads the whole library without the shared
     /// app's quota. When it comes up while the list still waits on the Web
-    /// API, perhaps behind a rate limit, or failed there, the list is read
-    /// again through it (#698, #816).
+    /// API, perhaps behind a rate limit, or failed there, or was read before
+    /// it, when a personal app leaves out Spotify's own playlists, the list
+    /// is read again through it (#698, #816).
     fn reread_playlists_over_session(&mut self) {
-        if self.is_connected() && self.playlists_unsettled() {
+        if self.is_connected()
+            && (self.playlists_unsettled() || self.library.playlists_before_session)
+        {
             self.load_playlists();
         }
     }
@@ -6320,6 +6323,7 @@ impl App {
         library.playlists_asked = None;
         library.playlists_retry_at = None;
         library.playlists_loading_since = Some(Instant::now());
+        library.playlists_before_session = !self.local_ready;
         library.playlists_generation += 1;
         self.backend.api(ApiRequest::MyPlaylists {
             offset: 0,
@@ -18524,6 +18528,45 @@ mod tests {
         assert_eq!(
             app.library.playlists_generation, reread,
             "a whole list is not read again"
+        );
+    }
+
+    /// A personal app answers the whole list before local playback is up,
+    /// without Spotify's own playlists. The session coming up reads it again
+    /// once, so followed editorial playlists join the sidebar.
+    #[test]
+    fn local_playback_coming_up_rereads_a_list_read_before_it() {
+        let ready = || LocalPlayback::Ready {
+            device_id: "here".into(),
+        };
+        let mut app = listener_app();
+        app.local_ready = false;
+        app.auth = AuthStatus::Connected {
+            username: "alice".into(),
+        };
+        app.load_playlists();
+        app.handle_api(ApiResponse::MyPlaylists {
+            offset: 0,
+            generation: app.library.playlists_generation,
+            result: Ok(playlist_page(&["mine"], 0, 1)),
+        });
+        let personal = app.library.playlists_generation;
+
+        app.handle_playback(ready());
+        let reread = app.library.playlists_generation;
+        assert_ne!(reread, personal, "the list is read again over the session");
+        app.handle_api(ApiResponse::MyPlaylists {
+            offset: 0,
+            generation: reread,
+            result: Ok(playlist_page(&["mine", "editorial"], 0, 2)),
+        });
+        assert_eq!(listed_playlists(&app), playlist_ids(&["mine", "editorial"]));
+
+        app.handle_playback(LocalPlayback::Unavailable);
+        app.handle_playback(ready());
+        assert_eq!(
+            app.library.playlists_generation, reread,
+            "a list read with the session up is not read again"
         );
     }
 

@@ -575,6 +575,9 @@ pub struct Library {
     pub playlists_asked: Option<u32>,
     /// When the load on its way began, or `None` when none is.
     pub playlists_loading_since: Option<Instant>,
+    /// The list was asked for before local playback was ready, so a personal
+    /// app may have answered it without Spotify's own playlists.
+    pub playlists_before_session: bool,
     /// The pages of a reload while the previous list stays shown. The new
     /// list replaces it whole once its last page arrives, so the sidebar
     /// never shrinks to the first page and grows back.
