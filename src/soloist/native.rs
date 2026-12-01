@@ -66,11 +66,11 @@ impl Audio {
         }
         // Windows captures after Soloist's volume, so the tap undoes it and
         // the visualizers see the same pre-volume signal as on Mac.
-        let source = soloist_gain(volume);
+        let gain = soloist_gain(volume);
         let tap_gain = if self.process_output {
             1.0
-        } else if source > 0.0 {
-            (1.0 / source) as f32
+        } else if gain > 0.0 {
+            (1.0 / gain) as f32
         } else {
             0.0
         };
@@ -90,8 +90,6 @@ impl Audio {
         if self.process_output {
             self.limiter.process(&mut output, 1.0);
             // Apply volume after the tap and limiter, including held audio.
-            // Cubic gain matches the built-in player and PipeWire route.
-            let gain = (f64::from(volume.min(100)) / 100.0).powi(3);
             for (sample, output) in samples.iter_mut().zip(output) {
                 *sample = (output * gain) as f32;
             }
@@ -252,7 +250,7 @@ mod tests {
                         .iter()
                         .all(|v| (*v - expected).abs() < 0.0001)
                 );
-                let gain = (f32::from(volume) / 100.0).powi(3);
+                let gain = soloist_gain(volume) as f32;
                 assert!((samples[samples.len() - 1] - expected * gain).abs() < 0.0001);
                 if volume == 0 {
                     assert!(samples.iter().all(|v| *v == 0.0));

@@ -90,6 +90,9 @@ impl ListeningVolume {
                 }
             }
         }
+        // Carry the ordinary playback level into the Mac fader before capture starts.
+        #[cfg(all(target_os = "macos", feature = "soloist-native-audio"))]
+        output.set(percent);
         (None, output.remember(percent))
     }
 }
@@ -276,6 +279,8 @@ mod tests {
             restore.observe(&listening(70), true, &output, now),
             (None, false)
         );
+        #[cfg(all(target_os = "macos", feature = "soloist-native-audio"))]
+        assert_eq!(output.percent(), 70);
         // From there on the level is followed, so a phone's change is kept.
         assert_eq!(
             restore.observe(&event(40), true, &output, now),

@@ -271,14 +271,15 @@ bit-perfect or as a DRM workaround.
 
 Regular builds include native process capture on macOS 14.2 or newer and
 Windows build 20348 or newer (including Windows 11). On Mac, allow **System Audio
-Recording** for Spotifast, then play a song: a private Core Audio tap passes
+Recording** for Spotifast in **System Settings > Privacy & Security > Screen & System Audio Recording**. When you play a song, a private Core Audio tap passes
 only Spotifast's Soloist child through its EQ, limiter and visualizers,
 including MilkDrop. The tap reads Soloist on the default output's stream that
 holds the pair of channels the device plays stereo on, and keeps that pair. A
 stereo mixdown would fold every channel of a multichannel interface into two at
 a fraction of their level, about 22 dB down on a 24-output interface. A mono
 output, or a stereo pair split across two streams, still uses the mixdown.
-Until capture receives audio, Soloist's ordinary output continues. Denying
+Until capture receives audio, Soloist's ordinary output continues. The routed
+output uses the same volume curve as ordinary playback. Denying
 permission leaves ordinary playback available. Once routed, an output-device,
 sample-rate or speaker-configuration change stops the player, and Spotifast
 restarts it.

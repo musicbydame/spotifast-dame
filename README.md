@@ -53,7 +53,7 @@ through a private audio route. [Native audio support](https://spotifast.rocks/so
 adds EQ and visualizers on macOS 14.2 or newer, and visualizers on Windows 11,
 including MilkDrop. Windows Soloist playback does not support audible EQ.
 The Mac route keeps Soloist at full volume after redirecting its output,
-then applies Spotifast’s volume after the visualizers, including mute. Phone
+then applies Soloist’s volume curve after the visualizers to preserve the listening level. Phone
 volume changes adjust that output level; Spotify’s indicator returns to 100%.
 Windows visuals keep their level as Soloist’s volume falls and stop only when it is muted.
 When enabled, Soloist appears as **This computer**; settings show the controls
