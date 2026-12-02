@@ -135,6 +135,61 @@ const RELEASE_NOTES_URL: &str = concat!(
     env!("CARGO_PKG_VERSION")
 );
 
+/// The theme dropdown: the built-in choices, then the themes folder's.
+/// Settings and the mini player both offer it.
+pub(crate) fn theme_picker(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    width: f32,
+    title: &str,
+) {
+    let locale = app.locale;
+    let selected = app
+        .settings
+        .custom_theme
+        .as_deref()
+        .map(|filename| fastframe_theme::display_name(filename).into())
+        .unwrap_or_else(|| app.settings.theme.label(locale));
+    let response = egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(selected.as_ref())
+        .width(width)
+        .show_ui(ui, |ui| {
+            for choice in ThemeChoice::ALL {
+                if ui
+                    .selectable_label(
+                        app.settings.custom_theme.is_none() && app.settings.theme == choice,
+                        choice.label(locale).as_ref(),
+                    )
+                    .clicked()
+                {
+                    app.actions.push(Action::SetTheme(choice));
+                }
+            }
+            if app.custom_themes.picker_themes().next().is_some() {
+                ui.separator();
+            }
+            for theme in app.custom_themes.picker_themes() {
+                if ui
+                    .selectable_label(
+                        app.settings.custom_theme.as_deref() == Some(theme.filename.as_str()),
+                        fastframe_theme::display_name(&theme.filename),
+                    )
+                    .clicked()
+                {
+                    app.actions
+                        .push(Action::SetCustomTheme(theme.filename.clone()));
+                }
+            }
+        });
+    response.response.widget_info(|| {
+        let mut info =
+            egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), title);
+        info.current_text_value = Some(selected.to_string());
+        info
+    });
+}
+
 fn section_matches(needle: &str, title: &str, rows: &[RowText<'_>]) -> bool {
     let needle = needle.trim().to_lowercase();
     rows.iter().any(|row| row.matches(&needle, title))
@@ -1339,54 +1394,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 theme_buttons_width,
                 |ui| {
                     ui.with_layout(Layout::top_down(Align::Max), |ui| {
-                        let selected = app
-                            .settings
-                            .custom_theme
-                            .as_deref()
-                            .map(|filename| fastframe_theme::display_name(filename).into())
-                            .unwrap_or_else(|| app.settings.theme.label(locale));
-                        let response = egui::ComboBox::from_id_salt("appearance_theme")
-                            .selected_text(selected.as_ref())
-                            .width(200.0_f32.min(ui.available_width()))
-                            .show_ui(ui, |ui| {
-                                for choice in ThemeChoice::ALL {
-                                    if ui
-                                        .selectable_label(
-                                            app.settings.custom_theme.is_none()
-                                                && app.settings.theme == choice,
-                                            choice.label(locale).as_ref(),
-                                        )
-                                        .clicked()
-                                    {
-                                        app.actions.push(Action::SetTheme(choice));
-                                    }
-                                }
-                                if app.custom_themes.picker_themes().next().is_some() {
-                                    ui.separator();
-                                }
-                                for theme in app.custom_themes.picker_themes() {
-                                    if ui
-                                        .selectable_label(
-                                            app.settings.custom_theme.as_deref()
-                                                == Some(theme.filename.as_str()),
-                                            fastframe_theme::display_name(&theme.filename),
-                                        )
-                                        .clicked()
-                                    {
-                                        app.actions
-                                            .push(Action::SetCustomTheme(theme.filename.clone()));
-                                    }
-                                }
-                            });
-                        response.response.widget_info(|| {
-                            let mut info = egui::WidgetInfo::labeled(
-                                egui::WidgetType::ComboBox,
-                                ui.is_enabled(),
-                                theme_title.as_ref(),
-                            );
-                            info.current_text_value = Some(selected.to_string());
-                            info
-                        });
+                        theme_picker(
+                            app,
+                            ui,
+                            "appearance_theme",
+                            200.0_f32.min(ui.available_width()),
+                            &theme_title,
+                        );
                         // The guide to writing a theme sits beside the folder
                         // it goes in, and above it when both do not fit.
                         let (guide, folder) = (&theme_guide, &themes_folder);

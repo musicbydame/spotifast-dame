@@ -171,6 +171,9 @@ fn draw_view(app: &mut App, runtime: &mut Runtime, ui: &mut Ui, key: u32, primar
     for paint in &paints {
         moving |= draw(app, ui, paint, origin, unit, now);
     }
+    if primary {
+        theme_corner(app, &ctx, window);
+    }
     app.winamp.trim_wmp_textures();
 
     for command in runtime.window_commands(key) {
@@ -245,12 +248,47 @@ fn keep_pane_button(ctx: &egui::Context, button: Rect) {
 }
 
 fn take_pane_button(ctx: &egui::Context) -> Option<Rect> {
-    let id = pane_button_id(ctx);
+    take_rect(ctx, pane_button_id(ctx))
+}
+
+fn take_rect(ctx: &egui::Context, id: Id) -> Option<Rect> {
     ctx.data_mut(|data| {
-        let button = data.get_temp::<Rect>(id);
+        let rect = data.get_temp::<Rect>(id);
         data.remove::<Rect>(id);
-        button
+        rect
     })
+}
+
+/// Where the theme dropdown was last frame, in this window.
+fn theme_box_id(ctx: &egui::Context) -> Id {
+    Id::new(("wmp-theme-box", ctx.viewport_id()))
+}
+
+fn take_theme_box(ctx: &egui::Context) -> Option<Rect> {
+    take_rect(ctx, theme_box_id(ctx))
+}
+
+/// The theme dropdown from Settings, in the window's bottom left corner
+/// while the pointer is over the window, so the skin keeps its look.
+fn theme_corner(app: &mut App, ctx: &egui::Context, window: Rect) {
+    const INSET: f32 = 4.0;
+    if !ctx
+        .pointer_hover_pos()
+        .is_some_and(|at| window.contains(at))
+    {
+        return;
+    }
+    let title = gettext(app.locale, "Theme");
+    let shown = egui::Area::new(Id::new("wmp-theme"))
+        .order(egui::Order::Foreground)
+        .pivot(Align2::LEFT_BOTTOM)
+        .fixed_pos(window.left_bottom() + vec2(INSET, -INSET))
+        .show(ctx, |ui| {
+            let width = (window.width() - 2.0 * INSET).clamp(40.0, 110.0);
+            crate::ui::settings::theme_picker(app, ui, "wmp_theme", width, &title);
+        });
+    let id = theme_box_id(ctx);
+    ctx.data_mut(|data| data.insert_temp(id, shown.response.rect));
 }
 
 /// Whether a press lands on our button over a pane, and so is not the skin's.
@@ -340,6 +378,7 @@ fn key_code(key: egui::Key) -> Option<u32> {
 fn read_input(app: &mut App, ctx: &egui::Context, key: u32, origin: Pos2, unit: f32) {
     let events = ctx.input(|input| input.events.clone());
     let ours = take_pane_button(ctx);
+    let theme_box = take_theme_box(ctx);
     let modifiers = ctx.input(|input| input.modifiers);
     let modifiers = Modifiers {
         shift: modifiers.shift,
@@ -371,7 +410,7 @@ fn read_input(app: &mut App, ctx: &egui::Context, key: u32, origin: Pos2, unit: 
                 ..
             } => {
                 let secondary = button == egui::PointerButton::Secondary;
-                if pressed && on_our_button(ours, pos) {
+                if pressed && (on_our_button(ours, pos) || on_our_button(theme_box, pos)) {
                     continue;
                 }
                 if secondary || button == egui::PointerButton::Primary {
@@ -828,5 +867,82 @@ mod pane_button_tests {
         assert!(on_our_button(Some(button), pos2(20.0, 20.0)));
         assert!(!on_our_button(Some(button), pos2(40.0, 20.0)));
         assert!(!on_our_button(None, pos2(20.0, 20.0)));
+    }
+}
+
+#[cfg(test)]
+mod theme_corner_tests {
+    use super::*;
+    use crate::app::AppOptions;
+    use crate::paths::AppDirs;
+    use crate::settings::Settings;
+
+    fn test_app() -> App {
+        let root = std::env::temp_dir().join(format!("spotifast-wmp-theme-{}", std::process::id()));
+        App::new(
+            &crate::backend::Waker::default(),
+            AppDirs {
+                config: root.join("config"),
+                state: root.join("state"),
+                cache: root.join("cache"),
+            },
+            Settings::default(),
+            AppOptions {
+                media_controls: false,
+                restore_sign_in: false,
+                tray: false,
+                autostart: false,
+            },
+        )
+    }
+
+    fn frame(app: &mut App, ctx: &egui::Context, window: Rect, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(window),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| theme_corner(app, ui.ctx(), window));
+        output.textures_delta.clear();
+    }
+
+    /// The dropdown shows in the bottom left corner only while the pointer
+    /// is over the window, and a press on it opens it without reaching the
+    /// skin.
+    #[test]
+    fn the_theme_dropdown_shows_on_hover_and_keeps_its_press() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let window = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0));
+        frame(&mut app, &ctx, window, vec![egui::Event::PointerGone]);
+        assert_eq!(take_theme_box(&ctx), None);
+
+        let inside = egui::Event::PointerMoved(pos2(150.0, 100.0));
+        frame(&mut app, &ctx, window, vec![inside.clone()]);
+        frame(&mut app, &ctx, window, vec![inside]);
+        let shown = take_theme_box(&ctx).expect("the dropdown shows on hover");
+        assert!(window.contains_rect(shown));
+        assert!(shown.left() < 10.0 && shown.bottom() > 190.0);
+
+        let at = shown.center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            &ctx,
+            window,
+            vec![egui::Event::PointerMoved(at), press(true)],
+        );
+        assert!(on_our_button(take_theme_box(&ctx), at));
+        frame(&mut app, &ctx, window, vec![press(false)]);
+        frame(&mut app, &ctx, window, vec![]);
+        assert!(
+            egui::Popup::is_any_open(&ctx),
+            "a click opens the theme list"
+        );
     }
 }
