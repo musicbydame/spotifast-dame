@@ -532,6 +532,8 @@ pub struct App {
     /// applies, on a context that never draws, turn it off.
     pub(crate) reveal_theme_changes: bool,
     pub custom_themes: theme::Catalog,
+    /// Whether installing the sunset palettes wrote any, once it finishes.
+    sunset_install: Option<std::sync::mpsc::Receiver<bool>>,
 
     pub auth: AuthStatus,
     pub user: Option<User>,
@@ -1294,6 +1296,7 @@ impl App {
         let palette = settings.fixed_palette().unwrap_or_else(Palette::dark);
         let mut app = Self {
             custom_themes: theme::Catalog::default(),
+            sunset_install: None,
             storage_usage: crate::storage::Usage::default(),
             clearing_audio_cache: false,
             dirs,
@@ -5807,12 +5810,43 @@ impl App {
         );
     }
 
-    /// Adds the desktop's palettes (Omarchy on Linux) for a normal launch.
-    pub fn enable_desktop_themes(&mut self) {
+    /// Adds the desktop's palettes (Omarchy on Linux) for a normal launch,
+    /// and installs the sunset palettes off the UI thread.
+    pub fn enable_desktop_themes(&mut self, waker: &Waker) {
         theme::enable_desktop_themes(&mut self.custom_themes);
+        let directory = self.dirs.config.join("themes");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let waker = waker.clone();
+        let spawned = std::thread::Builder::new()
+            .name("spotifast-sunset-themes".into())
+            .spawn(move || {
+                let wrote = theme::install_sunset_themes(&directory).unwrap_or_else(|error| {
+                    log::warn!("unable to install the sunset palettes: {error}");
+                    false
+                });
+                if sender.send(wrote).is_ok() {
+                    waker.wake();
+                }
+            });
+        match spawned {
+            Ok(_) => self.sunset_install = Some(receiver),
+            Err(error) => log::warn!("unable to start the sunset palette installer: {error}"),
+        }
     }
 
     fn poll_custom_themes(&mut self, ctx: &egui::Context) {
+        // The first scan may have listed the folder before they arrived.
+        if let Some(receiver) = &self.sunset_install {
+            match receiver.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                result => {
+                    self.sunset_install = None;
+                    if result == Ok(true) {
+                        self.actions.push(Action::ReloadThemes);
+                    }
+                }
+            }
+        }
         // The themes folder or Omarchy's current theme changed on disk.
         if self.custom_themes.needs_reload() {
             self.actions.push(Action::ReloadThemes);

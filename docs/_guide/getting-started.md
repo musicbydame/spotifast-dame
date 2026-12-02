@@ -131,8 +131,8 @@ Open **Settings → Appearance → Theme** and choose **Light**, **Dark**, or
 **Follow system**. Follow system matches your desktop's appearance.
 
 With Follow system, **Light mode theme** and **Dark mode theme** below it
-pick the theme for each: for example Catppuccin Latte while your computer is
-light and Catppuccin while it is dark. Spotifast switches between them as
+pick the theme for each: for example Golden Hour while your computer is
+light and Ember while it is dark. Spotifast switches between them as
 your computer does, without interrupting the music.
 
 On Omarchy, Spotifast matches your desktop theme from the first time you open

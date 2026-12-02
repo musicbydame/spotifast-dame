@@ -86,40 +86,52 @@ impl Palette {
         }
     }
 
-    /// The Dame gradient belongs to the built-in palettes.
+    /// The Dame gradient belongs to the built-in palettes and the sunset
+    /// palettes Spotifast installs, while their colours are unchanged.
     pub fn sunset(&self) -> Option<[Color32; 3]> {
-        if *self == Self::dark() {
-            Some([
-                Color32::from_rgb(0x7a, 0x5c, 0xff),
-                Color32::from_rgb(0xff, 0x5f, 0xa2),
-                Color32::from_rgb(0xff, 0xa2, 0x4d),
-            ])
-        } else if *self == Self::light() {
-            Some([
-                Color32::from_rgb(0x5b, 0x3f, 0xd6),
-                Color32::from_rgb(0xb0, 0x21, 0x6e),
-                Color32::from_rgb(0xe8, 0x62, 0x2e),
-            ])
-        } else {
-            None
-        }
+        self.dame().map(|(stops, _)| stops)
     }
 
     pub fn sunset_backdrop(&self) -> Option<[Color32; 3]> {
-        self.sunset()?;
-        Some(if self.dark {
-            [
-                Color32::from_rgb(0x23, 0x10, 0x59),
-                Color32::from_rgb(0x59, 0x10, 0x3c),
-                Color32::from_rgb(0x57, 0x25, 0x0e),
-            ]
-        } else {
-            [
-                Color32::from_rgb(0xd6, 0xca, 0xfe),
-                Color32::from_rgb(0xfd, 0xb9, 0xdc),
-                Color32::from_rgb(0xfd, 0xca, 0xa4),
-            ]
-        })
+        self.dame().map(|(_, backdrop)| backdrop)
+    }
+
+    /// The button gradient and window backdrop, or `None` for a palette
+    /// someone wrote or changed.
+    fn dame(&self) -> Option<([Color32; 3], [Color32; 3])> {
+        if *self == Self::dark() {
+            return Some((
+                [
+                    Color32::from_rgb(0x7a, 0x5c, 0xff),
+                    Color32::from_rgb(0xff, 0x5f, 0xa2),
+                    Color32::from_rgb(0xff, 0xa2, 0x4d),
+                ],
+                [
+                    Color32::from_rgb(0x23, 0x10, 0x59),
+                    Color32::from_rgb(0x59, 0x10, 0x3c),
+                    Color32::from_rgb(0x57, 0x25, 0x0e),
+                ],
+            ));
+        }
+        if *self == Self::light() {
+            return Some((
+                [
+                    Color32::from_rgb(0x5b, 0x3f, 0xd6),
+                    Color32::from_rgb(0xb0, 0x21, 0x6e),
+                    Color32::from_rgb(0xe8, 0x62, 0x2e),
+                ],
+                [
+                    Color32::from_rgb(0xd6, 0xca, 0xfe),
+                    Color32::from_rgb(0xfd, 0xb9, 0xdc),
+                    Color32::from_rgb(0xfd, 0xca, 0xa4),
+                ],
+            ));
+        }
+        SUNSET_THEMES
+            .iter()
+            .zip(sunset_palettes())
+            .find(|(_, palette)| *palette == self)
+            .map(|(theme, _)| (theme.sunset, theme.backdrop))
     }
 
     pub fn shell_fill(&self, fill: Color32) -> Color32 {
@@ -206,13 +218,109 @@ impl fastframe_theme::PaletteBase for Palette {
     }
 }
 
+/// A sunset palette Spotifast puts in the themes folder: a play on the
+/// Dame logo's purple, pink and orange, with its own button gradient and
+/// window backdrop.
+pub struct SunsetTheme {
+    pub filename: &'static str,
+    pub json: &'static str,
+    pub sunset: [Color32; 3],
+    pub backdrop: [Color32; 3],
+}
+
+const fn hex(rgb: u32) -> Color32 {
+    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+pub const SUNSET_THEMES: [SunsetTheme; 4] = [
+    // Deeper violet night, magenta in the middle.
+    SunsetTheme {
+        filename: "Dusk.json",
+        json: include_str!("../assets/themes/Dusk.json"),
+        sunset: [hex(0xa35cff), hex(0xff52bf), hex(0xff8b47)],
+        backdrop: [hex(0x380d5e), hex(0x5e0d46), hex(0x591f0d)],
+    },
+    // Wine-dark and warm, running on to gold.
+    SunsetTheme {
+        filename: "Ember.json",
+        json: include_str!("../assets/themes/Ember.json"),
+        sunset: [hex(0xe068f3), hex(0xff5286), hex(0xffb433)],
+        backdrop: [hex(0x4a0e53), hex(0x590d1a), hex(0x532e09)],
+    },
+    // Soft lavender morning.
+    SunsetTheme {
+        filename: "Dawn.json",
+        json: include_str!("../assets/themes/Dawn.json"),
+        sunset: [hex(0x7341c8), hex(0xbe2d7a), hex(0xdc5318)],
+        backdrop: [hex(0xdccafc), hex(0xfbc5e4), hex(0xfccfb6)],
+    },
+    // Warm cream, leaning to amber and yellow.
+    SunsetTheme {
+        filename: "Golden Hour.json",
+        json: include_str!("../assets/themes/Golden Hour.json"),
+        sunset: [hex(0xa535b6), hex(0xc72354), hex(0xcc7a00)],
+        backdrop: [hex(0xf2c6fa), hex(0xfccaba), hex(0xfce39c)],
+    },
+];
+
+/// The [`SUNSET_THEMES`] as palettes, parsed once.
+fn sunset_palettes() -> &'static [Palette] {
+    static PALETTES: std::sync::LazyLock<Vec<Palette>> = std::sync::LazyLock::new(|| {
+        SUNSET_THEMES
+            .iter()
+            .map(|theme| {
+                fastframe_theme::parse_palette(theme.json)
+                    .unwrap_or_else(|error| panic!("{} is invalid: {error}", theme.filename))
+            })
+            .collect()
+    });
+    &PALETTES
+}
+
+/// The file in the themes folder naming the sunset palettes already
+/// installed there, one per line, so one the user deleted stays deleted.
+const SUNSET_INSTALLED: &str = ".installed-sunset-palettes";
+
+/// Writes each sunset palette into `directory` once, never over a file of
+/// the same name: from then on it is the user's. Returns whether any file
+/// was written. Reads and writes the disk, so never call it on the UI
+/// thread.
+pub fn install_sunset_themes(directory: &std::path::Path) -> std::io::Result<bool> {
+    std::fs::create_dir_all(directory)?;
+    let list = directory.join(SUNSET_INSTALLED);
+    let mut installed: std::collections::BTreeSet<String> = match std::fs::read_to_string(&list) {
+        Ok(text) => text.lines().map(str::to_owned).collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(error) => return Err(error),
+    };
+    let mut wrote = false;
+    let mut listed = false;
+    for theme in &SUNSET_THEMES {
+        if installed.contains(theme.filename) {
+            continue;
+        }
+        let path = directory.join(theme.filename);
+        if std::fs::symlink_metadata(&path).is_err() {
+            fastframe_file::write(&path, theme.json)?;
+            wrote = true;
+        }
+        installed.insert(theme.filename.to_owned());
+        listed = true;
+    }
+    if listed {
+        let text: String = installed.iter().map(|name| format!("{name}\n")).collect();
+        fastframe_file::write(&list, text)?;
+    }
+    Ok(wrote)
+}
+
 /// The palettes Follow system shows in light and dark mode.
 pub type ThemePair = fastframe_theme::Pair<Palette>;
 
-/// Adds the desktop's palettes to a normal launch: the eight shared palettes,
-/// installed into the themes folder as files on the first launch, and
-/// Omarchy's on Linux, with the packaged template and hook installed for the
-/// user.
+/// Adds the desktop's palettes to a normal launch: Omarchy's on Linux, with
+/// the packaged template and hook installed for the user. The shared
+/// palettes stay out: Spotifast installs its own sunset palettes instead
+/// ([`install_sunset_themes`]).
 pub fn enable_desktop_themes(catalog: &mut Catalog) {
     catalog.enable_desktop_themes(fastframe_theme::DesktopThemes {
         slug: "spotifast",
@@ -221,7 +329,7 @@ pub fn enable_desktop_themes(catalog: &mut Catalog) {
         // foreground; an unchanged copy of it is upgraded to Omarchy's own
         // semantic shades.
         omarchy_previous_templates: &[include_str!("omarchy_template_v1.json.tpl")],
-        presets: true,
+        presets: false,
     });
 }
 
@@ -711,7 +819,7 @@ pub(crate) fn sunset_button(
     let Some(stops) = palette.sunset() else {
         return false;
     };
-    let id = egui::Id::new(("dame-sunset-button", palette.dark));
+    let id = egui::Id::new(("dame-sunset-button", stops));
     let texture = ui
         .ctx()
         .data_mut(|data| data.get_temp::<egui::TextureHandle>(id));
@@ -1157,13 +1265,117 @@ pub fn subtle(ui: &mut egui::Ui, palette: &Palette, label: &str) -> Response {
 mod tests {
     use super::*;
 
+    /// Spotifast's own Light and Dark, then every sunset palette as it
+    /// reads from its file.
+    fn dame_palettes() -> Vec<Palette> {
+        [Palette::dark(), Palette::light()]
+            .into_iter()
+            .chain(sunset_palettes().iter().copied())
+            .collect()
+    }
+
+    fn hue(color: Color32) -> f32 {
+        let [r, g, b, _] = color.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0);
+        let max = r.max(g).max(b);
+        let delta = max - r.min(g).min(b);
+        let hue = if delta == 0.0 {
+            0.0
+        } else if max == r {
+            60.0 * ((g - b) / delta)
+        } else if max == g {
+            60.0 * ((b - r) / delta + 2.0)
+        } else {
+            60.0 * ((r - g) / delta + 4.0)
+        };
+        hue.rem_euclid(360.0)
+    }
+
+    /// Every gradient Spotifast draws runs purple, pink, then orange to
+    /// yellow, whichever of its palettes is showing.
+    #[test]
+    fn every_dame_palette_keeps_the_sunset_hues() {
+        let palettes = dame_palettes();
+        assert_eq!(palettes.len(), 2 + SUNSET_THEMES.len());
+        for palette in palettes {
+            for stops in [palette.sunset(), palette.sunset_backdrop()] {
+                let [purple, pink, orange] = stops.expect("a sunset palette").map(hue);
+                assert!((245.0..=300.0).contains(&purple), "{palette:?}: {purple}");
+                assert!(
+                    (310.0..=360.0).contains(&pink) || pink <= 16.0,
+                    "{palette:?}: {pink}"
+                );
+                assert!((10.0..=55.0).contains(&orange), "{palette:?}: {orange}");
+            }
+            // The accent belongs to the gradient too, and labels on it read.
+            let accent = hue(palette.accent);
+            assert!(
+                accent >= 300.0 || (10.0..=55.0).contains(&accent),
+                "{palette:?}: {accent}"
+            );
+        }
+        let names: Vec<_> = SUNSET_THEMES.iter().map(|theme| theme.filename).collect();
+        assert_eq!(
+            names,
+            ["Dusk.json", "Ember.json", "Dawn.json", "Golden Hour.json"]
+        );
+        let dark = sunset_palettes().iter().filter(|p| p.dark).count();
+        assert_eq!(dark, 2, "two dark and two light");
+    }
+
+    /// An edited sunset palette is the user's own: it keeps its colours and
+    /// loses the gradient, like any other custom theme.
+    #[test]
+    fn a_changed_sunset_palette_is_a_custom_theme() {
+        for palette in sunset_palettes() {
+            let edited = Palette {
+                accent: Color32::RED,
+                ..*palette
+            };
+            assert!(edited.sunset().is_none());
+            assert!(edited.sunset_backdrop().is_none());
+        }
+    }
+
+    /// Each sunset palette is written once, never over the user's file, and
+    /// one the user deleted is not written again.
+    #[test]
+    fn sunset_palettes_install_once() {
+        let dir = std::env::temp_dir().join(format!("spotifast-sunset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Ember.json"), "mine").unwrap();
+
+        assert!(install_sunset_themes(&dir).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("Ember.json")).unwrap(),
+            "mine"
+        );
+        for theme in &SUNSET_THEMES[..] {
+            if theme.filename != "Ember.json" {
+                let text = std::fs::read_to_string(dir.join(theme.filename)).unwrap();
+                assert_eq!(text, theme.json);
+            }
+        }
+
+        std::fs::remove_file(dir.join("Dusk.json")).unwrap();
+        assert!(
+            !install_sunset_themes(&dir).unwrap(),
+            "nothing new to write"
+        );
+        assert!(
+            !dir.join("Dusk.json").exists(),
+            "a deleted palette stays deleted"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn sunset_buttons_keep_all_three_hues_and_readable_labels() {
         let luminance = |color: Color32| {
             let rgb = egui::Rgba::from(color);
             0.2126 * rgb.r() + 0.7152 * rgb.g() + 0.0722 * rgb.b()
         };
-        for palette in [Palette::dark(), Palette::light()] {
+        for palette in dame_palettes() {
             let ctx = egui::Context::default();
             let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(100.0, 32.0));
@@ -1227,7 +1439,7 @@ mod tests {
                 delta / (1.0 - (max + min - 1.0).abs())
             }
         };
-        for palette in [Palette::dark(), Palette::light()] {
+        for palette in dame_palettes() {
             let stops = palette.sunset_backdrop().expect("sunset backdrop");
             for stop in stops {
                 assert!(hsl_saturation(stop) >= 0.65, "{stop:?}");

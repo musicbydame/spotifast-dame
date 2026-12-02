@@ -390,7 +390,7 @@ main fields are:
 | `custom_theme` | `null` | Selected JSON filename from the `themes` folder |
 | `custom_theme_cache` | absent | Last accepted custom palette; preserves appearance if its file is missing or invalid |
 | `system_theme_cache` | absent | Last accepted Omarchy palette for Follow system; retained across restarts |
-| `theme_pair` | absent | The themes Follow system uses in light and dark mode: `{"light": {"filename": "Catppuccin Latte.json", "palette": {...}}, "dark": {...}}`. Each `palette` is the last accepted copy of that file's colours. A missing side, or the whole field, is Spotifast's own Light or Dark; it is written only once you choose one |
+| `theme_pair` | absent | The themes Follow system uses in light and dark mode: `{"light": {"filename": "Golden Hour.json", "palette": {...}}, "dark": {...}}`. Each `palette` is the last accepted copy of that file's colours. A missing side, or the whole field, is Spotifast's own Light or Dark; it is written only once you choose one |
 | `accent_from_art` | `true` | Tint pages with album art. In custom themes, also use the cover's colours for the player bar visualizer |
 | `player_bar_vis` | `off` | Since 0.11.0: what moves behind the player bar while a song plays on this computer: `off`, `spectrum`, `waveform`, `vellum`, `occultation` or `long_exposure` |
 | `player_bar_vis_click` | `true` | Allow clicks on empty player bar space to cycle visualizer modes |
@@ -582,13 +582,21 @@ Sunset Editorial colors, with a purple, pink and orange gradient in the
 main window and primary buttons. Custom palettes and system appearance are still
 available in Settings.
 
-Since 0.11.0, Spotifast puts eight palettes in the `themes` folder beside
-`settings.json` the first time it starts: Catppuccin, Catppuccin Latte,
-Nord, Ristretto, Rose Pine, Rose Pine Dawn, Rose Pine Moon and Tokyo
-Night. They are ordinary palette files: read them to see how a theme is
-written, change them, or delete the ones you do not want. Spotifast never
-rewrites them, and a deleted one stays deleted; `.installed-palettes` in
-the folder records which it has already put there.
+Spotifast puts four sunset palettes in the `themes` folder beside
+`settings.json` the first time it starts, each a variation on the same
+purple, pink, orange and yellow gradient: Dusk (dark, deep violet and
+magenta), Ember (dark, wine red running to gold), Dawn (light, soft
+lavender) and Golden Hour (light, warm cream and amber). While a file is
+unchanged, Spotifast draws its gradient behind the window and on primary
+buttons; once you edit it, it is your own palette and shows exactly the
+colors it names. Spotifast never rewrites these files, and a deleted one
+stays deleted; `.installed-sunset-palettes` in the folder records which it
+has already put there.
+
+Earlier versions installed eight shared palettes instead (Catppuccin,
+Catppuccin Latte, Nord, Ristretto, Rose Pine, Rose Pine Dawn, Rose Pine
+Moon and Tokyo Night). Copies already in your `themes` folder stay there
+and keep working; new installations no longer get them.
 
 To make your own, add JSON files to the `themes` folder.
 Run `spotifast reload-themes` if the app is already open, then select it
