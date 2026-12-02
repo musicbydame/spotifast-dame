@@ -155,9 +155,13 @@ pub(crate) fn draw_miniplayer_visualizer(
 
     let now_playing = app.now_playing();
     let sounding = app.visualizer_sounding(now_playing.as_ref());
-    let dame: Vec<Color32> = dame_gradient(&app.palette, dark).into_iter().collect();
-    // Dedicated visualizer region (no text over it), so slightly fuller contrast.
-    let strength = if dark { 1.25 } else { 1.55 };
+    // The main bar's brightness and strength: a skin can put its controls
+    // over the pane, as the main window does.
+    let dame: Vec<Color32> = dame_gradient(&app.palette, dark)
+        .map(|colour| within_brightness(colour, dark))
+        .into_iter()
+        .collect();
+    let strength = if dark { 1.0 } else { LIGHT_STRENGTH };
 
     match mode {
         PlayerBarVis::Off => false,
