@@ -13,6 +13,7 @@ use egui::{
 };
 
 use crate::app::App;
+#[cfg(feature = "milkdrop")]
 use crate::i18n::gettext;
 use crate::model::Action;
 use crate::settings::{PlayerBarVis, VisMode};
@@ -225,6 +226,26 @@ fn draw_view(app: &mut App, runtime: &mut Runtime, ui: &mut Ui, key: u32, primar
     }
     if let Some(wake) = wake {
         ctx.request_repaint_after(std::time::Duration::from_millis(wake));
+    }
+}
+
+/// Which player bar visualiser an `<EFFECTS>` pane shows. A pane without a
+/// style follows the player bar's choice.
+fn pane_vis(vis: VisMode, style: Option<EffectsStyle>, player_bar: PlayerBarVis) -> PlayerBarVis {
+    match vis {
+        VisMode::Off => PlayerBarVis::Off,
+        VisMode::Scope => PlayerBarVis::Waveform,
+        VisMode::Bars => match style.unwrap_or(EffectsStyle::PlayerBar) {
+            EffectsStyle::Vellum => PlayerBarVis::Vellum,
+            EffectsStyle::Occultation => PlayerBarVis::Occultation,
+            EffectsStyle::LongExposure => PlayerBarVis::LongExposure,
+            EffectsStyle::Spectrum => PlayerBarVis::Spectrum,
+            EffectsStyle::Waveform => PlayerBarVis::Waveform,
+            EffectsStyle::PlayerBar => match player_bar {
+                PlayerBarVis::Off => PlayerBarVis::Spectrum,
+                active => active,
+            },
+        },
     }
 }
 
@@ -536,73 +557,32 @@ fn draw(app: &mut App, ui: &mut Ui, paint: &Paint, origin: Pos2, unit: f32, now:
             clip,
         } => {
             let rect = world(*area, origin, unit);
+            // MilkDrop keeps its full screen way in from the pane, but the
+            // pane itself shows the player bar's native visualiser.
             #[cfg(feature = "milkdrop")]
-            let waiting = {
-                use crate::milkdrop::pane::{Picture, UV};
-                let picture = if app.settings.vis == VisMode::Off {
-                    Picture::None
-                } else {
-                    let ctx = ui.ctx().clone();
-                    let pixels = rect.size() * ctx.pixels_per_point();
-                    app.milkdrop_picture(&ctx, [pixels.x, pixels.y])
-                };
-                if let Picture::Frame(texture) = picture {
-                    let tint = Color32::from_white_alpha(*alpha);
-                    for box2 in clip.iter() {
-                        let area = world(*box2, origin, unit).intersect(ui.clip_rect());
-                        ui.painter()
-                            .with_clip_rect(area)
-                            .image(texture, rect, UV, tint);
-                    }
-                    pane_full_screen(app, ui, rect, clip, origin, unit);
-                    return true;
-                }
-                picture == Picture::Waiting
-            };
-            #[cfg(not(feature = "milkdrop"))]
-            let waiting = false;
-            if let Some(style) = *style {
-                if *alpha < 128 {
-                    return waiting;
-                }
-                let mode = match app.settings.vis {
-                    VisMode::Off => PlayerBarVis::Off,
-                    VisMode::Scope => PlayerBarVis::Waveform,
-                    VisMode::Bars => match style {
-                        EffectsStyle::Vellum => PlayerBarVis::Vellum,
-                        EffectsStyle::Occultation => PlayerBarVis::Occultation,
-                        EffectsStyle::LongExposure => PlayerBarVis::LongExposure,
-                        EffectsStyle::Spectrum => PlayerBarVis::Spectrum,
-                        EffectsStyle::Waveform => PlayerBarVis::Waveform,
-                        EffectsStyle::PlayerBar => match app.settings.player_bar_vis {
-                            PlayerBarVis::Off => PlayerBarVis::Spectrum,
-                            active => active,
-                        },
-                    },
-                };
-                let bounds = clip
-                    .iter()
-                    .fold(Rect::NOTHING, |all, box2| {
-                        all.union(world(*box2, origin, unit))
-                    })
-                    .intersect(ui.clip_rect())
-                    .intersect(rect);
-                let painter = ui.painter().with_clip_rect(bounds);
-                let is_dark = dark.unwrap_or_else(|| ui.visuals().dark_mode);
-                let moving = super::super::player_bar::draw_miniplayer_visualizer(
-                    app, ui, &painter, rect, mode, is_dark, now,
-                );
-                return moving || waiting;
+            if app.settings.vis != VisMode::Off {
+                pane_full_screen(app, ui, rect, clip, origin, unit);
             }
-            let (shapes, moving) = effect_shapes(app, rect, unit, now);
             // Bars have no alpha of their own: past halfway through a fade.
-            if *alpha >= 128 {
-                for box2 in clip.iter() {
-                    let area = world(*box2, origin, unit).intersect(ui.clip_rect());
-                    ui.painter().with_clip_rect(area).extend(shapes.clone());
-                }
+            if *alpha < 128 {
+                return false;
             }
-            moving || waiting
+            // A pane without a style is drawn on the classic black the skin
+            // painter fills it with.
+            let on_black = style.is_none();
+            let mode = pane_vis(app.settings.vis, *style, app.settings.player_bar_vis);
+            let bounds = clip
+                .iter()
+                .fold(Rect::NOTHING, |all, box2| {
+                    all.union(world(*box2, origin, unit))
+                })
+                .intersect(ui.clip_rect())
+                .intersect(rect);
+            let painter = ui.painter().with_clip_rect(bounds);
+            let is_dark = dark.unwrap_or_else(|| on_black || ui.visuals().dark_mode);
+            super::super::player_bar::draw_miniplayer_visualizer(
+                app, ui, &painter, rect, mode, is_dark, now,
+            )
         }
         Paint::Wave {
             area,
@@ -763,6 +743,7 @@ fn wave_shapes(
 /// The skin's visualisation: the same bars or wave the Winamp display
 /// shows, from the sound after the equalizer and before the volume. Returns
 /// its shapes and whether it is still moving.
+#[cfg(any(feature = "milkdrop", all(test, feature = "demo")))]
 pub(super) fn effect_shapes(
     app: &mut App,
     rect: Rect,
@@ -859,6 +840,35 @@ mod pane_button_tests {
         keep_pane_button(&ctx, button);
         assert_eq!(take_pane_button(&ctx), Some(button));
         assert_eq!(take_pane_button(&ctx), None);
+    }
+
+    #[test]
+    fn a_pane_without_a_style_shows_the_player_bar_visualiser() {
+        for vis in [
+            PlayerBarVis::Vellum,
+            PlayerBarVis::Occultation,
+            PlayerBarVis::LongExposure,
+            PlayerBarVis::Spectrum,
+            PlayerBarVis::Waveform,
+        ] {
+            assert_eq!(pane_vis(VisMode::Bars, None, vis), vis);
+        }
+        assert_eq!(
+            pane_vis(VisMode::Bars, None, PlayerBarVis::Off),
+            PlayerBarVis::Spectrum
+        );
+        assert_eq!(
+            pane_vis(
+                VisMode::Bars,
+                Some(EffectsStyle::Vellum),
+                PlayerBarVis::Waveform
+            ),
+            PlayerBarVis::Vellum
+        );
+        assert_eq!(
+            pane_vis(VisMode::Off, None, PlayerBarVis::Vellum),
+            PlayerBarVis::Off
+        );
     }
 
     #[test]
