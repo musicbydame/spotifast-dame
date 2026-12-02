@@ -120,6 +120,23 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
 }
 
+/// The sunset gradient these visualizers paint: the active palette's own,
+/// so the miniplayer and player bar follow the chosen theme, or the
+/// built-in one for a palette without a gradient.
+fn dame_gradient(palette: &theme::Palette, dark: bool) -> [Color32; 3] {
+    palette
+        .sunset()
+        .or_else(|| {
+            if dark {
+                theme::Palette::dark()
+            } else {
+                theme::Palette::light()
+            }
+            .sunset()
+        })
+        .expect("built-in palettes carry the Dame gradient")
+}
+
 /// Draws one of the main app's native visualizers inside the miniplayer's
 /// dedicated visualizer box, using the miniplayer's own analyser and exposure
 /// state so both windows stay independent. Returns whether it is still moving.
@@ -138,16 +155,7 @@ pub(crate) fn draw_miniplayer_visualizer(
 
     let now_playing = app.now_playing();
     let sounding = app.visualizer_sounding(now_playing.as_ref());
-    let theme_palette = if dark {
-        theme::Palette::dark()
-    } else {
-        theme::Palette::light()
-    };
-    let dame: Vec<Color32> = theme_palette
-        .sunset()
-        .expect("built-in palettes carry the Dame gradient")
-        .into_iter()
-        .collect();
+    let dame: Vec<Color32> = dame_gradient(&app.palette, dark).into_iter().collect();
     // Dedicated visualizer region (no text over it), so slightly fuller contrast.
     let strength = if dark { 1.25 } else { 1.55 };
 
@@ -279,18 +287,10 @@ fn visualizer(app: &mut App, ui: &egui::Ui, rect: Rect, now: Option<&NowPlaying>
             let now = std::time::Instant::now();
             let levels = app.player_bar_analyser.step(&samples, now);
             let peaks = app.player_bar_analyser.peaks();
-            // These modes keep the Dame gradient whatever palette or cover is showing.
-            let theme_palette = if dark {
-                theme::Palette::dark()
-            } else {
-                theme::Palette::light()
-            };
             // Kept to the same brightness band as the spectrum's, so the
             // words over it stay readable.
-            let dame = theme_palette
-                .sunset()
-                .expect("built-in palettes carry the Dame gradient")
-                .map(|colour| within_brightness(colour, dark));
+            let dame =
+                dame_gradient(&app.palette, dark).map(|colour| within_brightness(colour, dark));
             let fading = exposure(
                 ui.ctx(),
                 &painter,
@@ -1661,6 +1661,22 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
 mod player_bar_tint_tests {
     use super::*;
     use crate::theme::Palette;
+
+    #[test]
+    fn visualizers_paint_the_chosen_palettes_gradient() {
+        // A light palette's gradient carries into the miniplayer's dark pane.
+        let light = Palette::light();
+        assert_eq!(dame_gradient(&light, true), light.sunset().unwrap());
+        // A palette without a gradient keeps the built-in Dame colours.
+        let custom = Palette {
+            accent: Color32::RED,
+            ..Palette::dark()
+        };
+        assert_eq!(
+            dame_gradient(&custom, true),
+            Palette::dark().sunset().unwrap()
+        );
+    }
 
     /// Run one frame at `time` and report the bar's actual fill.
     fn frame(ctx: &egui::Context, time: f64, panel: Color32, tint: Option<Color32>) -> Color32 {
