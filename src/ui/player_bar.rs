@@ -601,6 +601,35 @@ impl Exposure {
     fn fading(&self) -> bool {
         self.flash > 0.0 || self.afterglow.iter().any(|glow| *glow > 0.0)
     }
+
+    /// Takes Long Exposure's next contour when one is due, on a steady
+    /// beat rather than whenever a frame happens to land past it, and
+    /// returns how far, from 0 to 1, the clock has gone towards the next.
+    fn trail(&mut self, level: &[f32], now: std::time::Instant) -> f32 {
+        let since = |taken: std::time::Instant| now.saturating_duration_since(taken);
+        if self.taken.is_none_or(|taken| since(taken) >= TRAIL_EVERY) {
+            self.contours.push_back(level.to_vec());
+            if self.contours.len() > TRAILS {
+                self.contours.pop_front();
+            }
+            // Keep the beat unless the clock has fallen a whole step behind.
+            self.taken = Some(match self.taken {
+                Some(taken) if since(taken) < TRAIL_EVERY * 2 => taken + TRAIL_EVERY,
+                _ => now,
+            });
+        }
+        self.taken.map_or(0.0, |taken| {
+            (since(taken).as_secs_f32() / TRAIL_EVERY.as_secs_f32()).min(1.0)
+        })
+    }
+}
+
+/// How fresh a Long Exposure trace is, from 1 as it is taken to 0 as it
+/// leaves: `age` counts from the oldest kept, `progress` is how far the
+/// clock has gone towards the next capture. Every trace slides on each
+/// frame, so the trails rise continuously instead of in capture steps.
+fn trace_freshness(age: usize, progress: f32) -> f32 {
+    ((age + 1) as f32 - progress) / TRAILS as f32
 }
 
 /// Winamp's bands as `points` heights from 0 to 1 across the bar. Each
@@ -736,22 +765,17 @@ fn exposure(
     let level = contour(levels, points);
     let bass = levels.iter().take(levels.len() / 8).sum::<f32>() / (levels.len() / 8).max(1) as f32;
     let flashes = !crate::motion::reduced(ctx);
-    let (trails, afterglow, flash, fading) = ctx.data_mut(|data| {
+    let (trails, progress, afterglow, flash, fading) = ctx.data_mut(|data| {
         let state = data.get_temp_mut_or_default::<Exposure>(egui::Id::new(exposure_id));
         state.step(levels, bass, now, flashes);
-        if mode == PlayerBarVis::LongExposure
-            && state
-                .taken
-                .is_none_or(|taken| now.duration_since(taken) >= TRAIL_EVERY)
-        {
-            state.contours.push_back(level.clone());
-            if state.contours.len() > TRAILS {
-                state.contours.pop_front();
-            }
-            state.taken = Some(now);
-        }
+        let progress = if mode == PlayerBarVis::LongExposure {
+            state.trail(&level, now)
+        } else {
+            0.0
+        };
         (
             state.contours.clone(),
+            progress,
             state.afterglow.clone(),
             state.flash,
             state.fading(),
@@ -852,10 +876,11 @@ fn exposure(
             );
         }
         _ => {
-            let count = trails.len().max(1) as f32;
             // Oldest first, each drifting up and cooling round the gradient.
+            // Ages count from the newest, so a filling history keeps its places.
+            let skipped = TRAILS - trails.len();
             for (age, heights) in trails.iter().enumerate() {
-                let fresh = (age + 1) as f32 / count;
+                let fresh = trace_freshness(skipped + age, progress);
                 let lift = (1.0 - fresh) * rect.height() * 0.22;
                 let tops = place(heights, lift, 0.6 + 0.4 * fresh);
                 let colour = |i: usize| looped(colours, across(i) + (1.0 - fresh) * 1.2);
@@ -1714,6 +1739,33 @@ mod player_bar_tint_tests {
         calm.step(&[1.0; 4], 0.9, frame(16), false);
         assert_eq!(calm.flash, 0.0, "no flashes when less motion is asked for");
         assert!(calm.fading(), "the afterglow still fades out");
+    }
+
+    #[test]
+    fn long_exposure_traces_rise_every_frame_not_in_capture_steps() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let mut state = Exposure::default();
+        let frame = Duration::from_micros(6_944); // 144 Hz, well inside a capture step.
+        let most = frame.as_secs_f32() / TRAIL_EVERY.as_secs_f32() / TRAILS as f32;
+        let mut before = std::collections::HashMap::new();
+        for step in 0..200u32 {
+            // Each contour carries the frame it was taken on, to follow it.
+            let progress = state.trail(&[step as f32], start + frame * step);
+            let skipped = TRAILS - state.contours.len();
+            let mut now = std::collections::HashMap::new();
+            for (age, contour) in state.contours.iter().enumerate() {
+                let fresh = trace_freshness(skipped + age, progress);
+                assert!((0.0..=1.0).contains(&fresh));
+                if let Some(earlier) = before.get(&(contour[0] as u32)) {
+                    let fell = earlier - fresh;
+                    assert!(fell > 0.0, "a trace stood still on frame {step}");
+                    assert!(fell <= most * 1.01, "a trace jumped {fell} on frame {step}");
+                }
+                now.insert(contour[0] as u32, fresh);
+            }
+            before = now;
+        }
     }
 
     #[test]
