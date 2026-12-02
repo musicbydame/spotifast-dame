@@ -5626,7 +5626,9 @@ impl App {
                 }
                 #[cfg(not(feature = "milkdrop"))]
                 let _ = by;
-                self.actions.push(Action::CycleVisualiser);
+                // The pane shows the player bar's visualiser, so its Next
+                // cycles those modes, as a click on the main window's bar does.
+                self.actions.push(Action::CyclePlayerBarVis);
             }
             Command::BackToMain => {
                 if self.settings.winamp_window {
@@ -28081,16 +28083,19 @@ mod tests {
         assert!(!app.milkdrop_framed(), "and closed is closed");
     }
 
-    /// A skin's next-visualisation button goes through the bars and the wave
-    /// while no MilkDrop picture is on show.
+    /// A skin's next-visualisation button goes through the player bar's
+    /// visualisers while no MilkDrop picture is on show.
     #[test]
-    fn a_skins_effect_command_cycles_the_bars_without_a_picture() {
+    fn a_skins_effect_command_cycles_the_player_bar_visualisers() {
         let mut app = test_app("wmp-effect");
         app.wmp_command(
             crate::skin::wmp::deck::Command::Effect(1),
             &crate::skin::wmp::deck::Deck::default(),
         );
-        assert!(matches!(app.actions.as_slice(), [Action::CycleVisualiser]));
+        assert!(matches!(
+            app.actions.as_slice(),
+            [Action::CyclePlayerBarVis]
+        ));
     }
 
     /// MilkDrop playback keys produce the same actions as the main window.

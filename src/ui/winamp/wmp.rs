@@ -21,6 +21,7 @@ use crate::skin::wmp::live::{Edge, WindowCommand};
 use crate::skin::wmp::paint::{EffectsStyle, Paint, TextPaint};
 use crate::skin::wmp::runtime::{Input, Modifiers, Runtime};
 use crate::vis;
+use egui::layers::{PaintList, ShapeIdx};
 
 use super::{menu, options_menu, unit};
 
@@ -228,8 +229,62 @@ fn draw_view(app: &mut App, runtime: &mut Runtime, ui: &mut Ui, key: u32, primar
     }
 }
 
+/// Keeps what was painted on `layer` since `from` inside `rect` with its
+/// corners rounded by `radius`. egui clips to rectangles only, so each
+/// shape is drawn again under thin strips that step in along the curve.
+fn round_corners(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    from: ShapeIdx,
+    rect: Rect,
+    radius: f32,
+) {
+    const STEPS: usize = 8;
+    let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    if radius < 1.0 {
+        return;
+    }
+    let step = radius / STEPS as f32;
+    let mut strips = vec![Rect::from_x_y_ranges(
+        rect.x_range(),
+        rect.top() + radius..=rect.bottom() - radius,
+    )];
+    for index in 0..STEPS {
+        // Inset at the strip's outer edge, so nothing pokes past the curve.
+        let rise = radius - index as f32 * step;
+        let inset = radius - (radius * radius - rise * rise).max(0.0).sqrt();
+        let x = rect.left() + inset..=rect.right() - inset;
+        let near = index as f32 * step;
+        strips.push(Rect::from_x_y_ranges(
+            x.clone(),
+            rect.top() + near..=rect.top() + near + step,
+        ));
+        strips.push(Rect::from_x_y_ranges(
+            x,
+            rect.bottom() - near - step..=rect.bottom() - near,
+        ));
+    }
+    ctx.graphics_mut(|layers| {
+        let list = layers.entry(layer);
+        let painted: Vec<_> = list.all_entries().skip(from.0).cloned().collect();
+        for (offset, shape) in painted.iter().enumerate() {
+            list.set(
+                ShapeIdx(from.0 + offset),
+                shape.clip_rect.intersect(strips[0]),
+                shape.shape.clone(),
+            );
+        }
+        for strip in &strips[1..] {
+            for shape in &painted {
+                list.add(shape.clip_rect.intersect(*strip), shape.shape.clone());
+            }
+        }
+    });
+}
+
 /// Which player bar visualiser an `<EFFECTS>` pane shows. A pane without a
-/// style follows the player bar's choice.
+/// style follows the player bar's choice, Off included, so a click that
+/// cycles it goes through the same modes as the main window's bar.
 fn pane_vis(vis: VisMode, style: Option<EffectsStyle>, player_bar: PlayerBarVis) -> PlayerBarVis {
     match vis {
         VisMode::Off => PlayerBarVis::Off,
@@ -240,10 +295,7 @@ fn pane_vis(vis: VisMode, style: Option<EffectsStyle>, player_bar: PlayerBarVis)
             EffectsStyle::LongExposure => PlayerBarVis::LongExposure,
             EffectsStyle::Spectrum => PlayerBarVis::Spectrum,
             EffectsStyle::Waveform => PlayerBarVis::Waveform,
-            EffectsStyle::PlayerBar => match player_bar {
-                PlayerBarVis::Off => PlayerBarVis::Spectrum,
-                active => active,
-            },
+            EffectsStyle::PlayerBar => player_bar,
         },
     }
 }
@@ -553,6 +605,7 @@ fn draw(app: &mut App, ui: &mut Ui, paint: &Paint, origin: Pos2, unit: f32, now:
             alpha,
             style,
             dark,
+            radius,
             clip,
         } => {
             let rect = world(*area, origin, unit);
@@ -579,9 +632,22 @@ fn draw(app: &mut App, ui: &mut Ui, paint: &Paint, origin: Pos2, unit: f32, now:
                 .intersect(rect);
             let painter = ui.painter().with_clip_rect(bounds);
             let is_dark = dark.unwrap_or_else(|| on_black || ui.visuals().dark_mode);
-            super::super::player_bar::draw_miniplayer_visualizer(
+            let from = ui.ctx().graphics(|layers| {
+                layers
+                    .get(painter.layer_id())
+                    .map_or(ShapeIdx(0), PaintList::next_idx)
+            });
+            let moving = super::super::player_bar::draw_miniplayer_visualizer(
                 app, ui, &painter, rect, mode, is_dark, now,
-            )
+            );
+            round_corners(
+                ui.ctx(),
+                painter.layer_id(),
+                from,
+                rect,
+                *radius as f32 * unit,
+            );
+            moving
         }
         Paint::Wave {
             area,
@@ -828,6 +894,42 @@ pub(super) fn effect_shapes(
 mod pane_button_tests {
     use super::*;
 
+    /// A rounded pane keeps its middle and edges but nothing in the corners
+    /// outside the curve.
+    #[test]
+    fn a_rounded_pane_keeps_its_paint_inside_the_corners() {
+        let ctx = egui::Context::default();
+        let layer = egui::LayerId::background();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 60.0));
+        let from = ShapeIdx(0);
+        ctx.graphics_mut(|layers| {
+            layers
+                .entry(layer)
+                .add(rect, egui::Shape::rect_filled(rect, 0.0, Color32::RED));
+        });
+        round_corners(&ctx, layer, from, rect, 12.0);
+        let clips: Vec<Rect> = ctx.graphics(|layers| {
+            layers
+                .get(layer)
+                .unwrap()
+                .all_entries()
+                .map(|shape| shape.clip_rect)
+                .collect()
+        });
+        let shown = |at: Pos2| clips.iter().any(|clip| clip.contains(at));
+        assert!(shown(rect.center()));
+        assert!(shown(pos2(0.5, 30.0)) && shown(pos2(100.0, 59.5)));
+        for corner in [
+            rect.left_top(),
+            rect.right_top(),
+            rect.left_bottom(),
+            rect.right_bottom(),
+        ] {
+            let inward = (rect.center() - corner).normalized() * 2.0;
+            assert!(!shown(corner + inward), "{corner:?}");
+        }
+    }
+
     /// A press on the button is ours; anywhere else, and with no button
     /// showing, the skin has it.
     #[cfg(feature = "milkdrop")]
@@ -854,7 +956,7 @@ mod pane_button_tests {
         }
         assert_eq!(
             pane_vis(VisMode::Bars, None, PlayerBarVis::Off),
-            PlayerBarVis::Spectrum
+            PlayerBarVis::Off
         );
         assert_eq!(
             pane_vis(

@@ -141,6 +141,10 @@ pub enum Paint {
         alpha: u8,
         style: Option<EffectsStyle>,
         dark: Option<bool>,
+        /// Rounds the pane's corners by this many skin units
+        /// (`cornerRadius`), so a pane flush with a rounded window stays
+        /// inside it.
+        radius: f64,
         clip: Clip,
     },
     /// A slim strip of the sound, for an `effects` element with `wave`.
@@ -338,11 +342,13 @@ impl Painter<'_> {
                 clip: clip.clone(),
             });
         }
+        let radius = element.num("cornerradius", 0.0).max(0.0);
         self.out.push(Paint::Effects {
             area,
             alpha,
             style,
             dark,
+            radius,
             clip: clip.clone(),
         });
     }
