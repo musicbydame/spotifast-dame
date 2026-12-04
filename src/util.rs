@@ -114,6 +114,13 @@ pub fn is_relative_date(iso: &str, now: jiff::Timestamp) -> bool {
     (0..RELATIVE_DATE_LIMIT_SECONDS).contains(&seconds)
 }
 
+/// Whether `iso` falls in the past week, so a weekly-updated playlist's
+/// latest additions can be marked as new.
+pub fn is_new(iso: &str, now: jiff::Timestamp) -> bool {
+    iso.parse::<jiff::Timestamp>()
+        .is_ok_and(|added| (0..7 * 24 * 60 * 60).contains(&(added.duration_until(now).as_secs())))
+}
+
 /// `5 minutes ago` for recent ISO-8601 timestamps, otherwise the usual date.
 ///
 /// Dates are shown relatively for their first 30 days, matching the playlist
@@ -477,6 +484,12 @@ mod tests {
         assert!(!is_relative_date("2026-08-01T12:00:00Z", now));
         assert!(!is_relative_date("2026-09-01T12:00:00Z", now));
         assert!(!is_relative_date("not-a-date", now));
+        assert!(is_new("2026-08-31T11:00:00Z", now));
+        assert!(is_new("2026-08-25T12:00:01Z", now));
+        assert!(!is_new("2026-08-24T12:00:00Z", now));
+        assert!(!is_new("2026-09-01T12:00:00Z", now));
+        assert!(!is_new("1970-01-01T00:00:00Z", now));
+        assert!(!is_new("not-a-date", now));
 
         // Relative date detection is independent of locale wording.
         let pt = format_relative_date(Locale::PortugueseBrazil, "2026-08-31T11:59:30Z", now);

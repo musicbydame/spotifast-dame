@@ -1861,6 +1861,18 @@ fn track_row_contents(
     let painter = ui.painter().clone();
     let mut x = rect.left() + 8.0;
 
+    // A dot in the gutter marks songs added this week, as Spotify does.
+    if row
+        .added_at
+        .is_some_and(|added| util::is_new(added, jiff::Timestamp::now()))
+    {
+        painter.circle_filled(
+            pos2(rect.left() + 4.0, rect.center().y),
+            2.5,
+            palette.accent,
+        );
+    }
+
     // Number / play.
     if cols.number > 0.0 {
         let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.number, row_height));
