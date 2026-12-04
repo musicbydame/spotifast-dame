@@ -43,7 +43,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     for path in winamp::dropped_skins(ctx) {
         app.actions.push(Action::InstallSkin(path));
     }
-    if let Some([purple, pink, orange]) = app.palette.sunset_backdrop() {
+    if let Some([emerald, green, lime]) = app.palette.sunset_backdrop() {
         let rect = ui.max_rect();
         let left = rect.left();
         let right = rect.right();
@@ -51,14 +51,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         widgets::paint_vertical_gradient(
             ui,
             Rect::from_min_max(rect.min, egui::pos2(right, middle)),
-            purple,
-            pink,
+            emerald,
+            green,
         );
         widgets::paint_vertical_gradient(
             ui,
             Rect::from_min_max(egui::pos2(left, middle), rect.max),
-            pink,
-            orange,
+            green,
+            lime,
         );
     }
     let signed_in = app.is_connected() && app.user.is_some();

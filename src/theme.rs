@@ -39,25 +39,26 @@ pub struct Palette {
 }
 
 impl Palette {
-    // Base colors follow Dame Master Hub’s Sunset Editorial theme.
+    // Base colors follow Spotifast Dame’s After Hours icon gradient
+    // (#00B875 -> #53DB6D -> #B9F04E).
     pub fn dark() -> Self {
         Self {
             dark: true,
-            window: Color32::from_rgb(0x13, 0x08, 0x24),
-            panel: Color32::from_rgb(0x1c, 0x0d, 0x32),
-            surface: Color32::from_rgb(0x28, 0x13, 0x44),
-            surface_hover: Color32::from_rgb(0x34, 0x1a, 0x57),
-            surface_active: Color32::from_rgb(0x48, 0x24, 0x73),
-            outline: Color32::from_rgb(0x3f, 0x20, 0x62),
-            text: Color32::from_rgb(0xf2, 0xec, 0xf5),
-            secondary: Color32::from_rgb(0xac, 0x9f, 0xb7),
-            dim: Color32::from_rgb(0x91, 0x84, 0x9e),
-            accent: Color32::from_rgb(0xff, 0x6f, 0xb5),
-            accent_hover: Color32::from_rgb(0xff, 0x87, 0xc5),
-            on_accent: Color32::from_rgb(0x22, 0x06, 0x1a),
-            danger: Color32::from_rgb(0xff, 0x8a, 0x5c),
-            warning: Color32::from_rgb(0xf5, 0xc0, 0x4a),
-            overlay: Color32::from_rgb(0x25, 0x11, 0x3e),
+            window: Color32::from_rgb(0x05, 0x1c, 0x14),
+            panel: Color32::from_rgb(0x08, 0x26, 0x1b),
+            surface: Color32::from_rgb(0x0e, 0x36, 0x27),
+            surface_hover: Color32::from_rgb(0x15, 0x46, 0x34),
+            surface_active: Color32::from_rgb(0x1e, 0x5e, 0x46),
+            outline: Color32::from_rgb(0x19, 0x4f, 0x3b),
+            text: Color32::from_rgb(0xea, 0xf5, 0xef),
+            secondary: Color32::from_rgb(0x9c, 0xb8, 0xaa),
+            dim: Color32::from_rgb(0x7e, 0x9c, 0x8d),
+            accent: Color32::from_rgb(0x53, 0xdb, 0x6d),
+            accent_hover: Color32::from_rgb(0x74, 0xe6, 0x8a),
+            on_accent: Color32::from_rgb(0x04, 0x1b, 0x11),
+            danger: Color32::from_rgb(0xff, 0x6b, 0x6b),
+            warning: Color32::from_rgb(0xe8, 0xd4, 0x4d),
+            overlay: Color32::from_rgb(0x0c, 0x30, 0x23),
             shadow: Color32::from_black_alpha(140),
             tint: Color32::TRANSPARENT,
         }
@@ -66,21 +67,21 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             dark: false,
-            window: Color32::from_rgb(0xf1, 0xd9, 0xee),
-            panel: Color32::from_rgb(0xf8, 0xe7, 0xf5),
-            surface: Color32::from_rgb(0xfe, 0xf5, 0xfc),
-            surface_hover: Color32::from_rgb(0xef, 0xd1, 0xea),
-            surface_active: Color32::from_rgb(0xe2, 0xbd, 0xdc),
-            outline: Color32::from_rgb(0xc9, 0x9e, 0xc3),
-            text: Color32::from_rgb(0x16, 0x0e, 0x1a),
-            secondary: Color32::from_rgb(0x5e, 0x53, 0x66),
-            dim: Color32::from_rgb(0x74, 0x68, 0x7e),
-            accent: Color32::from_rgb(0xb0, 0x21, 0x6e),
-            accent_hover: Color32::from_rgb(0xaa, 0x29, 0x6f),
+            window: Color32::from_rgb(0xd3, 0xf0, 0xe1),
+            panel: Color32::from_rgb(0xe1, 0xf6, 0xeb),
+            surface: Color32::from_rgb(0xf1, 0xfb, 0xf6),
+            surface_hover: Color32::from_rgb(0xc5, 0xeb, 0xd8),
+            surface_active: Color32::from_rgb(0xb1, 0xe0, 0xc9),
+            outline: Color32::from_rgb(0x89, 0xc4, 0xa7),
+            text: Color32::from_rgb(0x0b, 0x1a, 0x13),
+            secondary: Color32::from_rgb(0x3b, 0x57, 0x49),
+            dim: Color32::from_rgb(0x52, 0x6f, 0x61),
+            accent: Color32::from_rgb(0x0c, 0x7a, 0x49),
+            accent_hover: Color32::from_rgb(0x09, 0x69, 0x3e),
             on_accent: Color32::from_rgb(0xff, 0xff, 0xff),
             danger: Color32::from_rgb(0xc0, 0x39, 0x1b),
             warning: Color32::from_rgb(0x8f, 0x5a, 0x00),
-            overlay: Color32::from_rgb(0xfe, 0xf5, 0xfc),
+            overlay: Color32::from_rgb(0xf1, 0xfb, 0xf6),
             shadow: Color32::from_black_alpha(50),
             tint: Color32::TRANSPARENT,
         }
@@ -102,28 +103,28 @@ impl Palette {
         if *self == Self::dark() {
             return Some((
                 [
-                    Color32::from_rgb(0x7a, 0x5c, 0xff),
-                    Color32::from_rgb(0xff, 0x5f, 0xa2),
-                    Color32::from_rgb(0xff, 0xa2, 0x4d),
+                    Color32::from_rgb(0x00, 0xb8, 0x75),
+                    Color32::from_rgb(0x53, 0xdb, 0x6d),
+                    Color32::from_rgb(0xb9, 0xf0, 0x4e),
                 ],
                 [
-                    Color32::from_rgb(0x23, 0x10, 0x59),
-                    Color32::from_rgb(0x59, 0x10, 0x3c),
-                    Color32::from_rgb(0x57, 0x25, 0x0e),
+                    Color32::from_rgb(0x06, 0x3b, 0x29),
+                    Color32::from_rgb(0x0a, 0x3e, 0x20),
+                    Color32::from_rgb(0x26, 0x3b, 0x09),
                 ],
             ));
         }
         if *self == Self::light() {
             return Some((
                 [
-                    Color32::from_rgb(0x5b, 0x3f, 0xd6),
-                    Color32::from_rgb(0xb0, 0x21, 0x6e),
-                    Color32::from_rgb(0xe8, 0x62, 0x2e),
+                    Color32::from_rgb(0x00, 0x80, 0x52),
+                    Color32::from_rgb(0x16, 0x8a, 0x3e),
+                    Color32::from_rgb(0x4b, 0x7d, 0x0a),
                 ],
                 [
-                    Color32::from_rgb(0xd6, 0xca, 0xfe),
-                    Color32::from_rgb(0xfd, 0xb9, 0xdc),
-                    Color32::from_rgb(0xfd, 0xca, 0xa4),
+                    Color32::from_rgb(0xb3, 0xf2, 0xda),
+                    Color32::from_rgb(0xc4, 0xf5, 0xcc),
+                    Color32::from_rgb(0xe1, 0xf5, 0xb0),
                 ],
             ));
         }
@@ -218,9 +219,9 @@ impl fastframe_theme::PaletteBase for Palette {
     }
 }
 
-/// A sunset palette Spotifast puts in the themes folder: a play on the
-/// Dame logo's purple, pink and orange, with its own button gradient and
-/// window backdrop.
+/// An After Hours palette Spotifast puts in the themes folder: a play on the
+/// Dame logo's emerald, spring green and acid lime, with its own button
+/// gradient and window backdrop.
 pub struct SunsetTheme {
     pub filename: &'static str,
     pub json: &'static str,
@@ -233,33 +234,33 @@ const fn hex(rgb: u32) -> Color32 {
 }
 
 pub const SUNSET_THEMES: [SunsetTheme; 4] = [
-    // Deeper violet night, magenta in the middle.
+    // Deep teal night into bright mint and lime.
     SunsetTheme {
-        filename: "Dusk.json",
-        json: include_str!("../assets/themes/Dusk.json"),
-        sunset: [hex(0xa35cff), hex(0xff52bf), hex(0xff8b47)],
-        backdrop: [hex(0x380d5e), hex(0x5e0d46), hex(0x591f0d)],
+        filename: "Canopy.json",
+        json: include_str!("../assets/themes/Canopy.json"),
+        sunset: [hex(0x00a896), hex(0x26d99a), hex(0x8ae65c)],
+        backdrop: [hex(0x063842), hex(0x073d2e), hex(0x183d0a)],
     },
-    // Wine-dark and warm, running on to gold.
+    // Dark moss running on to electric chartreuse.
     SunsetTheme {
-        filename: "Ember.json",
-        json: include_str!("../assets/themes/Ember.json"),
-        sunset: [hex(0xe068f3), hex(0xff5286), hex(0xffb433)],
-        backdrop: [hex(0x4a0e53), hex(0x590d1a), hex(0x532e09)],
+        filename: "Volt.json",
+        json: include_str!("../assets/themes/Volt.json"),
+        sunset: [hex(0x14b866), hex(0x78df4a), hex(0xd4f23d)],
+        backdrop: [hex(0x0a3b1c), hex(0x1a3d09), hex(0x353b08)],
     },
-    // Soft lavender morning.
+    // Cool seafoam and mint daylight.
     SunsetTheme {
-        filename: "Dawn.json",
-        json: include_str!("../assets/themes/Dawn.json"),
-        sunset: [hex(0x7341c8), hex(0xbe2d7a), hex(0xdc5318)],
-        backdrop: [hex(0xdccafc), hex(0xfbc5e4), hex(0xfccfb6)],
+        filename: "Dew.json",
+        json: include_str!("../assets/themes/Dew.json"),
+        sunset: [hex(0x007a78), hex(0x0d8754), hex(0x3d8019)],
+        backdrop: [hex(0xb0eef5), hex(0xbef5db), hex(0xd9f5b8)],
     },
-    // Warm cream, leaning to amber and yellow.
+    // Warm matcha leaning to fresh lime.
     SunsetTheme {
-        filename: "Golden Hour.json",
-        json: include_str!("../assets/themes/Golden Hour.json"),
-        sunset: [hex(0xa535b6), hex(0xc72354), hex(0xcc7a00)],
-        backdrop: [hex(0xf2c6fa), hex(0xfccaba), hex(0xfce39c)],
+        filename: "Meadow.json",
+        json: include_str!("../assets/themes/Meadow.json"),
+        sunset: [hex(0x0a8248), hex(0x358716), hex(0x627a06)],
+        backdrop: [hex(0xb8f2c0), hex(0xd9f5b3), hex(0xedf5a6)],
     },
 ];
 
@@ -1290,33 +1291,31 @@ mod tests {
         hue.rem_euclid(360.0)
     }
 
-    /// Every gradient Spotifast draws runs purple, pink, then orange to
-    /// yellow, whichever of its palettes is showing.
+    /// Every gradient Spotifast draws runs emerald/teal, spring green, then
+    /// lime/chartreuse, whichever of its palettes is showing.
     #[test]
     fn every_dame_palette_keeps_the_sunset_hues() {
         let palettes = dame_palettes();
         assert_eq!(palettes.len(), 2 + SUNSET_THEMES.len());
         for palette in palettes {
             for stops in [palette.sunset(), palette.sunset_backdrop()] {
-                let [purple, pink, orange] = stops.expect("a sunset palette").map(hue);
-                assert!((245.0..=300.0).contains(&purple), "{palette:?}: {purple}");
+                let [emerald, green, lime] = stops.expect("an after-hours palette").map(hue);
+                assert!((125.0..=195.0).contains(&emerald), "{palette:?}: {emerald}");
+                assert!((80.0..=168.0).contains(&green), "{palette:?}: {green}");
+                assert!((60.0..=110.0).contains(&lime), "{palette:?}: {lime}");
                 assert!(
-                    (310.0..=360.0).contains(&pink) || pink <= 16.0,
-                    "{palette:?}: {pink}"
+                    emerald > green && green > lime,
+                    "{palette:?}: {emerald} -> {green} -> {lime}"
                 );
-                assert!((10.0..=55.0).contains(&orange), "{palette:?}: {orange}");
             }
             // The accent belongs to the gradient too, and labels on it read.
             let accent = hue(palette.accent);
-            assert!(
-                accent >= 300.0 || (10.0..=55.0).contains(&accent),
-                "{palette:?}: {accent}"
-            );
+            assert!((70.0..=175.0).contains(&accent), "{palette:?}: {accent}");
         }
         let names: Vec<_> = SUNSET_THEMES.iter().map(|theme| theme.filename).collect();
         assert_eq!(
             names,
-            ["Dusk.json", "Ember.json", "Dawn.json", "Golden Hour.json"]
+            ["Canopy.json", "Volt.json", "Dew.json", "Meadow.json"]
         );
         let dark = sunset_palettes().iter().filter(|p| p.dark).count();
         assert_eq!(dark, 2, "two dark and two light");
@@ -1343,27 +1342,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("spotifast-sunset-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("Ember.json"), "mine").unwrap();
+        std::fs::write(dir.join("Volt.json"), "mine").unwrap();
 
         assert!(install_sunset_themes(&dir).unwrap());
         assert_eq!(
-            std::fs::read_to_string(dir.join("Ember.json")).unwrap(),
+            std::fs::read_to_string(dir.join("Volt.json")).unwrap(),
             "mine"
         );
         for theme in &SUNSET_THEMES[..] {
-            if theme.filename != "Ember.json" {
+            if theme.filename != "Volt.json" {
                 let text = std::fs::read_to_string(dir.join(theme.filename)).unwrap();
                 assert_eq!(text, theme.json);
             }
         }
 
-        std::fs::remove_file(dir.join("Dusk.json")).unwrap();
+        std::fs::remove_file(dir.join("Canopy.json")).unwrap();
         assert!(
             !install_sunset_themes(&dir).unwrap(),
             "nothing new to write"
         );
         assert!(
-            !dir.join("Dusk.json").exists(),
+            !dir.join("Canopy.json").exists(),
             "a deleted palette stays deleted"
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1393,10 +1392,10 @@ mod tests {
                 .cloned();
             frame.textures_delta.clear();
             let gradient = gradient.expect("primary button gradient");
-            let [purple, pink, orange] = [0, 11, 20].map(|i| gradient.pixels[i]);
-            assert!(purple.b() > purple.r());
-            assert!(pink.r() > pink.b() && pink.b() > pink.g());
-            assert!(orange.r() > orange.g() && orange.g() > orange.b());
+            let [emerald, green, lime] = [0, 11, 20].map(|i| gradient.pixels[i]);
+            assert!(emerald.g() > emerald.r() && emerald.b() > emerald.r());
+            assert!(green.g() >= green.r() && green.g() >= green.b());
+            assert!(lime.g() > lime.b() && lime.r() > lime.b());
             for &pixel in &gradient.pixels {
                 let fill = luminance(pixel);
                 let ink = luminance(palette.on_accent);

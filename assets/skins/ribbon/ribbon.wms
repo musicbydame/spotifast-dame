@@ -47,7 +47,7 @@
       <BUTTON id="closeButton" left="180" top="59" onClick="shutDown();" upToolTip="Close" image="w_close.png" hoverImage="w_close_hover.png" downImage="w_close_down.png"/>
 
       <SUBVIEW id="nowPage" left="0" top="0" width="240" height="420" passThrough="true">
-        <EFFECTS id="wave" left="63" top="205" width="125" height="24" wave="true" foregroundColor="#39ff88" passThrough="true"/>
+        <EFFECTS id="wave" left="63" top="205" width="125" height="24" wave="true" foregroundColor="#53db6d" passThrough="true"/>
         <TEXT id="title" left="63" top="233" width="125" height="18" fontSize="11" fontStyle="bold" foregroundColor="#f2f4f6"
               scrollingAmount="1" scrollingDelay="40" value=""/>
         <TEXT id="artist" left="63" top="251" width="125" height="14" fontSize="8" foregroundColor="#a9b1bc"
@@ -76,7 +76,7 @@
       <SUBVIEW id="queuePage" left="0" top="0" width="240" height="420" visible="false" passThrough="true">
         <TEXT left="63" top="76" width="125" height="17" fontSize="10" fontStyle="bold" foregroundColor="#f2f4f6" value="Queue"/>
         <PLAYLIST id="queue" left="60" top="98" width="134" height="195" backgroundColor="none" foregroundColor="#a9b1bc"
-                  itemPlayingColor="#1ed760" itemSelectedColor="#f2f4f6" itemSelectedBackgroundColor="#2a3038"
+                  itemPlayingColor="#53db6d" itemSelectedColor="#f2f4f6" itemSelectedBackgroundColor="#2a3038"
                   columns="name=Name;Duration=Time" columnsVisible="false" dropdownVisible="false" fontSize="7"
                   onClick="playRow();"/>
       </SUBVIEW>

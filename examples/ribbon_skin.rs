@@ -516,7 +516,7 @@ fn switch(on: bool) -> RgbaImage {
 
 const WHITE: Color = [0.95, 0.957, 0.965];
 const SOFT: Color = [0.66, 0.69, 0.74];
-const GREEN: Color = [0.118, 0.843, 0.376];
+const GREEN: Color = [0.325, 0.859, 0.427];
 const BRIGHT: Color = [0.337, 0.882, 0.533];
 
 fn body(files: &mut Vec<(String, Vec<u8>)>) {

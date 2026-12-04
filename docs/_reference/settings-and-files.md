@@ -390,7 +390,7 @@ main fields are:
 | `custom_theme` | `null` | Selected JSON filename from the `themes` folder |
 | `custom_theme_cache` | absent | Last accepted custom palette; preserves appearance if its file is missing or invalid |
 | `system_theme_cache` | absent | Last accepted Omarchy palette for Follow system; retained across restarts |
-| `theme_pair` | absent | The themes Follow system uses in light and dark mode: `{"light": {"filename": "Golden Hour.json", "palette": {...}}, "dark": {...}}`. Each `palette` is the last accepted copy of that file's colours. A missing side, or the whole field, is Spotifast's own Light or Dark; it is written only once you choose one |
+| `theme_pair` | absent | The themes Follow system uses in light and dark mode: `{"light": {"filename": "Meadow.json", "palette": {...}}, "dark": {...}}`. Each `palette` is the last accepted copy of that file's colours. A missing side, or the whole field, is Spotifast's own Light or Dark; it is written only once you choose one |
 | `accent_from_art` | `true` | Tint pages with album art. In custom themes, also use the cover's colours for the player bar visualizer |
 | `player_bar_vis` | `off` | Since 0.11.0: what moves behind the player bar while a song plays on this computer: `off`, `spectrum`, `waveform`, `vellum`, `occultation` or `long_exposure` |
 | `player_bar_vis_click` | `true` | Allow clicks on empty player bar space to cycle visualizer modes |
@@ -577,16 +577,16 @@ songs for your account, which takes some listening, Home leaves the shelf out.
 
 ## Custom themes
 
-Spotifast Dame’s built-in light and dark palettes use Dame Master Hub’s
-Sunset Editorial colors, with a purple, pink and orange gradient in the
-main window and primary buttons. Custom palettes and system appearance are still
-available in Settings.
+Spotifast Dame’s built-in light and dark palettes follow the After Hours
+app icon, with an emerald, spring green and acid lime gradient in the
+main window, primary buttons, miniplayer, and visualizers. Custom palettes
+and system appearance are still available in Settings.
 
-Spotifast puts four sunset palettes in the `themes` folder beside
+Spotifast puts four companion palettes in the `themes` folder beside
 `settings.json` the first time it starts, each a variation on the same
-purple, pink, orange and yellow gradient: Dusk (dark, deep violet and
-magenta), Ember (dark, wine red running to gold), Dawn (light, soft
-lavender) and Golden Hour (light, warm cream and amber). While a file is
+emerald, spring green and lime gradient: Canopy (dark, deep teal and
+mint), Volt (dark, moss green running to electric lime), Dew (light,
+cool seafoam and mint) and Meadow (light, warm matcha and lime). While a file is
 unchanged, Spotifast draws its gradient behind the window and on primary
 buttons; once you edit it, it is your own palette and shows exactly the
 colors it names. Spotifast never rewrites these files, and a deleted one

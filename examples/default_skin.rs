@@ -20,19 +20,23 @@ type Rgb = [u8; 3];
 type Box = (i64, i64, i64, i64);
 
 // Spotifast's dark palette (src/theme.rs), so the window matches the app.
-const WINDOW: Rgb = [0x0f, 0x11, 0x14];
-const PANEL: Rgb = [0x15, 0x18, 0x1c];
-const SURFACE: Rgb = [0x1d, 0x21, 0x27];
-const SURFACE_HOVER: Rgb = [0x26, 0x2b, 0x33];
-const SURFACE_ACTIVE: Rgb = [0x2f, 0x35, 0x3f];
-const OUTLINE: Rgb = [0x2a, 0x30, 0x38];
-const TEXT: Rgb = [0xf2, 0xf4, 0xf6];
-const SECONDARY: Rgb = [0xa9, 0xb1, 0xbc];
-const DIM: Rgb = [0x6e, 0x77, 0x84];
-const ACCENT: Rgb = [0x1e, 0xd7, 0x60];
-const ON_ACCENT: Rgb = [0x0a, 0x14, 0x0e];
+const WINDOW: Rgb = [0x05, 0x1c, 0x14];
+const PANEL: Rgb = [0x08, 0x26, 0x1b];
+const SURFACE: Rgb = [0x0e, 0x36, 0x27];
+const SURFACE_HOVER: Rgb = [0x15, 0x46, 0x34];
+const SURFACE_ACTIVE: Rgb = [0x1e, 0x5e, 0x46];
+const OUTLINE: Rgb = [0x19, 0x4f, 0x3b];
+const TEXT: Rgb = [0xea, 0xf5, 0xef];
+const SECONDARY: Rgb = [0x9c, 0xb8, 0xaa];
+const DIM: Rgb = [0x7e, 0x9c, 0x8d];
+const ACCENT: Rgb = [0x53, 0xdb, 0x6d];
+const ON_ACCENT: Rgb = [0x04, 0x1b, 0x11];
 /// Lamps that are off: the accent, nearly out.
-const ACCENT_DARK: Rgb = [0x14, 0x4a, 0x2a];
+const ACCENT_DARK: Rgb = [0x00, 0x5c, 0x3a];
+/// After Hours icon gradient stops (bottom emerald to mid green to peak lime).
+const VIS_LOW: Rgb = [0x00, 0xb8, 0x75];
+const VIS_MID: Rgb = [0x53, 0xdb, 0x6d];
+const VIS_HIGH: Rgb = [0xb9, 0xf0, 0x4e];
 
 /// The 5x6 bitmap font, drawn four pixels wide with a blank column after
 /// (M, V, and W take the fifth). Rows are separated by `/`; `#` is a pixel.
@@ -893,7 +897,7 @@ fn genex_sheet() -> Canvas {
     c
 }
 
-const PLEDIT_TXT: &str = "[Text]\r\nNormal=#A9B1BC\r\nCurrent=#1ED760\r\nNormalBG=#0F1114\r\nSelectedBG=#2F353F\r\nFont=Inter\r\n";
+const PLEDIT_TXT: &str = "[Text]\r\nNormal=#9CB8AA\r\nCurrent=#53DB6D\r\nNormalBG=#051C14\r\nSelectedBG=#1E5E46\r\nFont=Inter\r\n";
 
 /// Background, grid, sixteen spectrum bands from the top down, the
 /// oscilloscope's five shades, and the peak marks.
@@ -901,15 +905,19 @@ fn viscolor_txt() -> String {
     let line = |color: Rgb, note: &str| format!("{},{},{} // {note}", color[0], color[1], color[2]);
     let mut lines = vec![line(WINDOW, "background"), line(OUTLINE, "grid")];
     for band in 0..16u8 {
-        let t = f32::from(band) / 15.0;
+        let (from, to, t) = if band <= 7 {
+            (VIS_HIGH, VIS_MID, f32::from(band) / 7.0)
+        } else {
+            (VIS_MID, VIS_LOW, f32::from(band - 7) / 8.0)
+        };
         let mix = |channel: usize| {
-            let from = f32::from(ACCENT[channel]);
-            let to = f32::from(ACCENT_DARK[channel]);
-            (from + (to - from) * t).round() as u8
+            let a = f32::from(from[channel]);
+            let b = f32::from(to[channel]);
+            (a + (b - a) * t).round() as u8
         };
         lines.push(line([mix(0), mix(1), mix(2)], &format!("band {band}")));
     }
-    for shade in [TEXT, SECONDARY, SECONDARY, DIM, DIM] {
+    for shade in [VIS_HIGH, VIS_MID, VIS_MID, VIS_LOW, VIS_LOW] {
         lines.push(line(shade, "oscilloscope"));
     }
     lines.push(line(TEXT, "peaks"));

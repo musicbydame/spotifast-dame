@@ -386,8 +386,8 @@ mod tests {
             let bottom = pixel(&icon, size, size / 2, size * 7 / 8);
             assert_eq!(top[3], 255);
             assert_eq!(bottom[3], 255);
-            assert!(top[2] > top[0]);
-            assert!(bottom[0] > bottom[2]);
+            assert!(top[1] > top[2] && top[2] > top[0]);
+            assert!(bottom[1] > bottom[0] && bottom[0] > bottom[2]);
             assert_eq!(pixel(&icon, size, 0, 0)[3], 0);
             for row in [5, 8, 10] {
                 assert!(pixel(&icon, size, size / 2, size * row / 16)[3] < 128);

@@ -120,7 +120,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
 }
 
-/// The sunset gradient these visualizers paint: the active palette's own,
+/// The After Hours gradient these visualizers paint: the active palette's own,
 /// so the miniplayer and player bar follow the chosen theme, or the
 /// built-in one for a palette without a gradient.
 fn dame_gradient(palette: &theme::Palette, dark: bool) -> [Color32; 3] {

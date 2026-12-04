@@ -1,24 +1,24 @@
-15,17,20 // background
-42,48,56 // grid
-30,215,96 // band 0
-29,206,92 // band 1
-29,196,89 // band 2
-28,187,85 // band 3
-27,177,82 // band 4
-27,168,78 // band 5
-26,159,74 // band 6
-25,149,71 // band 7
-25,140,67 // band 8
-24,130,64 // band 9
-23,121,60 // band 10
-23,112,56 // band 11
-22,102,53 // band 12
-21,93,49 // band 13
-21,83,46 // band 14
-20,74,42 // band 15
-242,244,246 // oscilloscope
-169,177,188 // oscilloscope
-169,177,188 // oscilloscope
-110,119,132 // oscilloscope
-110,119,132 // oscilloscope
-242,244,246 // peaks
+5,28,20 // background
+25,79,59 // grid
+185,240,78 // band 0
+170,237,82 // band 1
+156,234,87 // band 2
+141,231,91 // band 3
+127,228,96 // band 4
+112,225,100 // band 5
+98,222,105 // band 6
+83,219,109 // band 7
+73,215,110 // band 8
+62,210,111 // band 9
+52,206,112 // band 10
+42,202,113 // band 11
+31,197,114 // band 12
+21,193,115 // band 13
+10,188,116 // band 14
+0,184,117 // band 15
+185,240,78 // oscilloscope
+83,219,109 // oscilloscope
+83,219,109 // oscilloscope
+0,184,117 // oscilloscope
+0,184,117 // oscilloscope
+234,245,239 // peaks

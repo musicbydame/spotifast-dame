@@ -52,7 +52,7 @@
               scrollingAmount="1" scrollingDelay="40" value=""/>
         <TEXT id="artist" left="134" top="56" width="186" height="14" fontSize="8" foregroundColor="#a9b1bc"
               scrollingAmount="1" scrollingDelay="40" value=""/>
-        <EFFECTS id="wave" left="134" top="74" width="190" height="22" wave="true" foregroundColor="#39ff88" passThrough="true"/>
+        <EFFECTS id="wave" left="134" top="74" width="190" height="22" wave="true" foregroundColor="#53db6d" passThrough="true"/>
         <TEXT id="time" left="134" top="100" width="36" height="13" fontSize="7" foregroundColor="#f2f4f6"
               value="wmpprop:player.controls.currentPositionString"/>
         <SEEKSLIDER id="seek" left="170" top="102" width="150" height="9" backgroundImage="seek_back.png" foregroundImage="seek_fill.png"
@@ -77,7 +77,7 @@
       <SUBVIEW id="queuePage" left="0" top="0" width="460" height="180" visible="false" passThrough="true">
         <TEXT left="22" top="42" width="84" height="17" fontSize="10" fontStyle="bold" foregroundColor="#f2f4f6" value="Queue"/>
         <PLAYLIST id="queue" left="112" top="38" width="206" height="75" backgroundColor="none" foregroundColor="#a9b1bc"
-                  itemPlayingColor="#1ed760" itemSelectedColor="#f2f4f6" itemSelectedBackgroundColor="#2a3038"
+                  itemPlayingColor="#53db6d" itemSelectedColor="#f2f4f6" itemSelectedBackgroundColor="#2a3038"
                   columns="name=Name;Duration=Time" columnsVisible="false" dropdownVisible="false" fontSize="7"
                   onClick="playRow();"/>
       </SUBVIEW>

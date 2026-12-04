@@ -431,7 +431,7 @@ fn the_waveform_is_drawn_only_while_the_music_plays() {
         let (paints, _) = runtime.paint(key, now);
         paints
             .iter()
-            .any(|paint| matches!(paint, super::paint::Paint::Wave { color, .. } if *color == [0x39, 0xff, 0x88]))
+            .any(|paint| matches!(paint, super::paint::Paint::Wave { color, .. } if *color == [0x53, 0xdb, 0x6d]))
     };
     let mut deck = deck(PlayState::Playing);
     let (mut runtime, key, mut now) = opened(&deck);
