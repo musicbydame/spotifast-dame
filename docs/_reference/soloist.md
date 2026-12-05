@@ -153,7 +153,9 @@ not currently publish a checksum manifest for independent verification.
 Volume, shuffle and repeat use the normal player controls. Soloist's
 [public API](https://developer.spotify.com/documentation/soloist/reference/websocket-api)
 does not currently expose preferences for quality, normalization, autoplay,
-gapless playback or crossfade. Its
+gapless playback or crossfade. Before each start, Spotifast sets Soloist's own
+preferences file, as the Spotify desktop app would, to its highest streaming
+quality without downgrades and to no loudness normalization. Its
 [startup options](https://developer.spotify.com/documentation/soloist/reference/command-line)
 include a cache-size limit and a PipeWire output on Linux; Spotifast does not
 yet expose those as Soloist preferences.

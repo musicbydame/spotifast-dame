@@ -539,7 +539,11 @@ async fn process(player: Player<'_>, mut stopped: watch::Receiver<bool>) -> Resu
         let _ = tokio::fs::remove_file(data.join(file)).await;
     }
     let (builds, account) = (root.to_owned(), data.to_owned());
-    let _ = tokio::task::spawn_blocking(move || reclaim(&builds, &account)).await;
+    let _ = tokio::task::spawn_blocking(move || {
+        reclaim(&builds, &account);
+        pin_prefs(&account);
+    })
+    .await;
     // PipeWire can run beside PulseAudio with no audio of its own (#1217).
     #[cfg(target_os = "linux")]
     let server = audio::Server::probe().await;
@@ -1104,6 +1108,53 @@ fn reclaim(builds: &std::path::Path, data: &std::path::Path) {
     }
 }
 
+/// Soloist's own audio preferences, as in the Spotify desktop app: no
+/// loudness normalization (Spotifast's default) and the highest quality,
+/// never downgraded. Its API has no switch for these.
+const PREFS: [(&str, &str); 5] = [
+    ("audio.normalize_v2", "false"),
+    ("audio.play_bitrate_enumeration", "5"),
+    ("audio.play_bitrate_non_metered_enumeration", "5"),
+    ("audio.sync_bitrate_enumeration", "5"),
+    ("audio.allow_downgrade", "false"),
+];
+
+/// Writes [`PREFS`] into each signed-in user's prefs file before Soloist
+/// starts, keeping every other line. A user Soloist has not created yet is
+/// covered from the next start on.
+fn pin_prefs(data: &std::path::Path) {
+    let Ok(users) = std::fs::read_dir(data.join("settings").join("Users")) else {
+        return;
+    };
+    for user in users.flatten() {
+        let path = user.path().join("prefs");
+        let old = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(_) => continue,
+        };
+        let mut text: String = old
+            .lines()
+            .filter(|line| {
+                !PREFS
+                    .iter()
+                    .any(|(key, _)| line.split('=').next() == Some(*key))
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
+        for (key, value) in PREFS {
+            text.push_str(&format!("{key}={value}\n"));
+        }
+        if text == old {
+            continue;
+        }
+        let temp = path.with_extension("spotifast");
+        if let Err(e) = std::fs::write(&temp, &text).and_then(|()| std::fs::rename(&temp, &path)) {
+            log::warn!("Could not set Soloist's audio preferences: {e}");
+        }
+    }
+}
+
 /// Whether a stopped process has released what it held: it is gone, or only
 /// a zombie is left for a parent that may never reap it.
 fn exited(system: &mut sysinfo::System, pid: sysinfo::Pid) -> bool {
@@ -1136,6 +1187,26 @@ fn exited(system: &mut sysinfo::System, pid: sysinfo::Pid) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn soloist_prefs_are_pinned_and_other_lines_kept() {
+        let data = std::env::temp_dir().join(format!("soloist-prefs-{}", rand::random::<u64>()));
+        let user = data.join("settings").join("Users").join("someone-user");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(
+            user.join("prefs"),
+            "audio.crossfade_migrated_to_ps=true\naudio.normalize_v2=true\n",
+        )
+        .unwrap();
+        pin_prefs(&data);
+        pin_prefs(&data);
+        let text = std::fs::read_to_string(user.join("prefs")).unwrap();
+        assert!(text.starts_with("audio.crossfade_migrated_to_ps=true\n"));
+        for (key, value) in PREFS {
+            assert_eq!(text.matches(&format!("{key}=")).count(), 1, "{key}");
+            assert!(text.contains(&format!("{key}={value}\n")));
+        }
+        std::fs::remove_dir_all(data).unwrap();
+    }
     #[tokio::test]
     async fn soloist_output_is_redacted_and_its_signals_reported() {
         use tokio::io::AsyncWriteExt;
