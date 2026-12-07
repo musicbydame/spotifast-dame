@@ -329,6 +329,42 @@ pub fn paint_shadow(ui: &Ui, palette: &Palette, rect: Rect, radius: f32) {
         .add(shadow.as_shape(rect, CornerRadius::same(radius as u8)));
 }
 
+/// Fills `rect` with each corner's colour (top-left, top-right,
+/// bottom-right, bottom-left) blended across it.
+pub fn paint_corner_gradient(ui: &Ui, rect: Rect, corners: [Color32; 4]) {
+    let mut mesh = egui::Mesh::default();
+    for (point, color) in [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ]
+    .into_iter()
+    .zip(corners)
+    {
+        mesh.colored_vertex(point, color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// A soft round glow: `color` at `center`, fading to nothing at `radius`.
+pub fn paint_glow(ui: &Ui, center: egui::Pos2, radius: f32, color: Color32) {
+    const SEGMENTS: u32 = 48;
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, color);
+    for i in 0..SEGMENTS {
+        let angle = std::f32::consts::TAU * i as f32 / SEGMENTS as f32;
+        mesh.colored_vertex(
+            center + radius * egui::Vec2::angled(angle),
+            Color32::TRANSPARENT,
+        );
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % SEGMENTS);
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
 /// Fills `rect` with a vertical gradient from `top` to `bottom`.
 pub fn paint_vertical_gradient(ui: &Ui, rect: Rect, top: Color32, bottom: Color32) {
     ui.painter().add(vertical_gradient(rect, top, bottom));

@@ -5125,9 +5125,10 @@ impl App {
             && self.winamp.worn != self.settings.skin
         {
             match self.settings.skin.clone() {
-                None => self
-                    .winamp
-                    .wear(None, crate::skin::Skin::builtin_for_theme(self.palette.dark)),
+                None => self.winamp.wear(
+                    None,
+                    crate::skin::Skin::builtin_for_theme(self.palette.dark),
+                ),
                 Some(name) => self.winamp.load(name, &self.dirs.skins_dir(), ctx),
             }
         }
@@ -5940,9 +5941,7 @@ impl App {
             && theme::RETIRED_PRESET_THEMES.contains(&name)
         {
             self.settings.theme = match name {
-                "Dew.json" | "Meadow.json" | "Dawn.json" | "Golden Hour.json" => {
-                    ThemeChoice::Light
-                }
+                "Dew.json" | "Meadow.json" | "Dawn.json" | "Golden Hour.json" => ThemeChoice::Light,
                 _ => ThemeChoice::Dark,
             };
             self.settings.custom_theme = None;
@@ -6088,8 +6087,10 @@ impl App {
             theme::apply(ctx, &self.palette);
             crate::motion::apply(ctx, self.motion.reduced());
             if self.winamp.worn.is_none() {
-                self.winamp
-                    .wear(None, crate::skin::Skin::builtin_for_theme(self.palette.dark));
+                self.winamp.wear(
+                    None,
+                    crate::skin::Skin::builtin_for_theme(self.palette.dark),
+                );
             }
             if matches!(
                 self.settings.skin.as_deref(),

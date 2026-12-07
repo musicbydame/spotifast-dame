@@ -38,6 +38,9 @@ pub struct Palette {
     pub tint: Color32,
 }
 
+/// Volt Light's backdrop green, also the glow on both Volt backdrops.
+pub const VOLT_GREEN: Color32 = Color32::from_rgb(0x2a, 0xb8, 0x23);
+
 impl Palette {
     // Volt Dark: vivid neon green across the top and middle fading into deep black.
     pub fn dark() -> Self {
@@ -96,6 +99,12 @@ impl Palette {
         self.dame().map(|(_, backdrop)| backdrop)
     }
 
+    /// The soft Volt green glow on the backdrop. Dark mode dims it so white
+    /// text over the glow on the mid stop still reads at 4.5:1.
+    pub fn backdrop_glow(&self) -> Color32 {
+        VOLT_GREEN.gamma_multiply(if self.dark { 0.45 } else { 0.6 })
+    }
+
     /// The button gradient and window backdrop, or `None` for a custom palette.
     fn dame(&self) -> Option<([Color32; 3], [Color32; 3])> {
         if *self == Self::dark() {
@@ -120,7 +129,7 @@ impl Palette {
                     Color32::from_rgb(0xb8, 0xff, 0x3b),
                 ],
                 [
-                    Color32::from_rgb(0x2a, 0xb8, 0x23),
+                    VOLT_GREEN,
                     Color32::from_rgb(0x7e, 0xe8, 0x68),
                     Color32::from_rgb(0xe6, 0xf7, 0xe1),
                 ],
@@ -945,7 +954,9 @@ pub fn circle_button(
     tooltip: &str,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
-    paint_circle_button(ui, rect, response, icon, diameter, palette, neutral, tooltip)
+    paint_circle_button(
+        ui, rect, response, icon, diameter, palette, neutral, tooltip,
+    )
 }
 
 /// A [`circle_button`] in `cell`, as it is in a centred, justified child Ui
@@ -971,7 +982,9 @@ pub fn circle_button_in_cell(
         .align_size_within_rect(Vec2::splat(diameter), cell)
         .round_ui();
     let response = ui.interact(cell, id, Sense::click());
-    paint_circle_button(ui, rect, response, icon, diameter, palette, neutral, tooltip)
+    paint_circle_button(
+        ui, rect, response, icon, diameter, palette, neutral, tooltip,
+    )
 }
 
 /// Names and paints a circle button at `rect`, sensed by `response`.
@@ -1528,6 +1541,13 @@ pub(crate) mod tests {
             } else {
                 assert!(luminance(top) < luminance(mid) && luminance(mid) < luminance(bottom));
             }
+            let glow = palette.backdrop_glow();
+            let lit = Color32::from_rgb(
+                glow.r() + (f32::from(mid.r()) * (1.0 - f32::from(glow.a()) / 255.0)) as u8,
+                glow.g() + (f32::from(mid.g()) * (1.0 - f32::from(glow.a()) / 255.0)) as u8,
+                glow.b() + (f32::from(mid.b()) * (1.0 - f32::from(glow.a()) / 255.0)) as u8,
+            );
+            assert!(contrast(lit, palette.text) >= 4.5, "{lit:?}");
             for bg in [palette.window, palette.panel, palette.surface] {
                 assert!(contrast(bg, palette.text) >= 10.0, "{bg:?}");
                 assert!(contrast(bg, palette.secondary) >= 4.5, "{bg:?}");
@@ -1662,16 +1682,7 @@ pub(crate) mod tests {
             )
         };
         let disc_in_cell: &Draw = &move |ui, cell| {
-            circle_button_in_cell(
-                ui,
-                id,
-                cell,
-                Icon::PlayFilled,
-                29.0,
-                &palette,
-                true,
-                "Play",
-            )
+            circle_button_in_cell(ui, id, cell, Icon::PlayFilled, 29.0, &palette, true, "Play")
         };
         for pixels_per_point in [1.0, 1.5] {
             // The cell's corner, outside the button but inside its cell,

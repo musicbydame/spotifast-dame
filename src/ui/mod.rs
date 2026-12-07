@@ -44,22 +44,24 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     for path in winamp::dropped_skins(ctx) {
         app.actions.push(Action::InstallSkin(path));
     }
-    if let Some([emerald, green, lime]) = app.palette.sunset_backdrop() {
+    // An abstract wash: a diagonal blend of the Volt stops under soft glows.
+    if let (Some([_, green, pale]), Some([_, neon, _])) =
+        (app.palette.sunset_backdrop(), app.palette.sunset())
+    {
         let rect = ui.max_rect();
-        let left = rect.left();
-        let right = rect.right();
-        let middle = rect.center().y;
-        widgets::paint_vertical_gradient(
+        let size = rect.width().max(rect.height());
+        widgets::paint_corner_gradient(ui, rect, [green, pale, green, pale]);
+        widgets::paint_glow(
             ui,
-            Rect::from_min_max(rect.min, egui::pos2(right, middle)),
-            emerald,
-            green,
+            rect.lerp_inside(vec2(0.15, 0.1)),
+            size * 0.6,
+            app.palette.backdrop_glow(),
         );
-        widgets::paint_vertical_gradient(
+        widgets::paint_glow(
             ui,
-            Rect::from_min_max(egui::pos2(left, middle), rect.max),
-            green,
-            lime,
+            rect.lerp_inside(vec2(0.9, 0.65)),
+            size * 0.45,
+            neon.gamma_multiply(if app.palette.dark { 0.2 } else { 0.35 }),
         );
     }
     let signed_in = app.is_connected() && app.user.is_some();
