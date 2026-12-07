@@ -151,11 +151,9 @@ fn draw_view(app: &mut App, runtime: &mut Runtime, ui: &mut Ui, key: u32, primar
     let background = ui.interact(window, Id::unique(("wmp-window", key)), Sense::click());
     let menu_scale = base_unit.max(2.0);
     let skin = app.winamp.skin.clone();
-    let shipped = app
-        .winamp
-        .worn
-        .as_deref()
-        .is_some_and(|name| crate::skin::SHIPPED.contains(&name));
+    let shipped = app.winamp.worn.as_deref().is_some_and(|name| {
+        crate::skin::SHIPPED.contains(&name) || matches!(name, "Dame Dark.wmz" | "Dame Light.wmz")
+    });
     if shipped {
         let palette = app.palette;
         palette_menu(

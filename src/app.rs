@@ -6091,6 +6091,20 @@ impl App {
                 self.winamp
                     .wear(None, crate::skin::Skin::builtin_for_theme(self.palette.dark));
             }
+            if matches!(
+                self.settings.skin.as_deref(),
+                Some("Dame Dark.wmz" | "Dame Light.wmz")
+            ) {
+                let paired = if self.palette.dark {
+                    "Dame Dark.wmz"
+                } else {
+                    "Dame Light.wmz"
+                };
+                if self.settings.skin.as_deref() != Some(paired) {
+                    self.settings.skin = Some(paired.to_owned());
+                    self.mark_settings_dirty();
+                }
+            }
             self.applied_dark = Some(dark);
             self.accents.clear();
             self.accent_pending.clear();

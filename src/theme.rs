@@ -39,49 +39,49 @@ pub struct Palette {
 }
 
 impl Palette {
-    // Volt Dark: green-and-black main theme.
+    // Volt Dark: luminous neon green at top fading into deep black at bottom.
     pub fn dark() -> Self {
         Self {
             dark: true,
-            window: Color32::from_rgb(0x0f, 0x1c, 0x06),
-            panel: Color32::from_rgb(0x16, 0x26, 0x09),
-            surface: Color32::from_rgb(0x20, 0x36, 0x0f),
-            surface_hover: Color32::from_rgb(0x2b, 0x47, 0x15),
-            surface_active: Color32::from_rgb(0x3c, 0x61, 0x1e),
-            outline: Color32::from_rgb(0x32, 0x52, 0x19),
-            text: Color32::from_rgb(0xf1, 0xf5, 0xe8),
-            secondary: Color32::from_rgb(0xae, 0xb8, 0x9a),
-            dim: Color32::from_rgb(0x92, 0x9c, 0x7e),
-            accent: Color32::from_rgb(0x9e, 0xe8, 0x43),
-            accent_hover: Color32::from_rgb(0xb2, 0xef, 0x67),
-            on_accent: Color32::from_rgb(0x11, 0x1c, 0x04),
+            window: Color32::from_rgb(0x05, 0x0b, 0x04),
+            panel: Color32::from_rgb(0x08, 0x14, 0x07),
+            surface: Color32::from_rgb(0x0e, 0x21, 0x0c),
+            surface_hover: Color32::from_rgb(0x16, 0x30, 0x14),
+            surface_active: Color32::from_rgb(0x1f, 0x45, 0x1c),
+            outline: Color32::from_rgb(0x1e, 0x40, 0x1b),
+            text: Color32::from_rgb(0xf0, 0xf7, 0xed),
+            secondary: Color32::from_rgb(0xb2, 0xc9, 0xac),
+            dim: Color32::from_rgb(0x88, 0xa3, 0x82),
+            accent: Color32::from_rgb(0x5c, 0xf2, 0x36),
+            accent_hover: Color32::from_rgb(0x80, 0xf7, 0x5e),
+            on_accent: Color32::from_rgb(0x05, 0x12, 0x04),
             danger: Color32::from_rgb(0xff, 0x6b, 0x6b),
             warning: Color32::from_rgb(0xe8, 0xd4, 0x4d),
-            overlay: Color32::from_rgb(0x1c, 0x30, 0x0d),
-            shadow: Color32::from_black_alpha(140),
+            overlay: Color32::from_rgb(0x0c, 0x1c, 0x0a),
+            shadow: Color32::from_black_alpha(150),
             tint: Color32::TRANSPARENT,
         }
     }
 
-    // Volt Light: daylight counterpart of Volt.
+    // Volt Light: bright neon green at top fading into clean white at bottom.
     pub fn light() -> Self {
         Self {
             dark: false,
-            window: Color32::from_rgb(0xe6, 0xf2, 0xd4),
-            panel: Color32::from_rgb(0xee, 0xf7, 0xe0),
-            surface: Color32::from_rgb(0xf6, 0xfb, 0xf0),
-            surface_hover: Color32::from_rgb(0xdc, 0xec, 0xc4),
-            surface_active: Color32::from_rgb(0xcc, 0xe2, 0xab),
-            outline: Color32::from_rgb(0xa3, 0xc2, 0x78),
-            text: Color32::from_rgb(0x11, 0x1c, 0x04),
-            secondary: Color32::from_rgb(0x3b, 0x4f, 0x22),
-            dim: Color32::from_rgb(0x52, 0x68, 0x35),
-            accent: Color32::from_rgb(0x3d, 0x82, 0x0a),
-            accent_hover: Color32::from_rgb(0x31, 0x6b, 0x07),
+            window: Color32::from_rgb(0xf2, 0xfa, 0xf0),
+            panel: Color32::from_rgb(0xf6, 0xfc, 0xf5),
+            surface: Color32::from_rgb(0xfa, 0xff, 0xfa),
+            surface_hover: Color32::from_rgb(0xe2, 0xf5, 0xdf),
+            surface_active: Color32::from_rgb(0xcd, 0xec, 0xc9),
+            outline: Color32::from_rgb(0xa3, 0xd4, 0x9e),
+            text: Color32::from_rgb(0x0a, 0x17, 0x09),
+            secondary: Color32::from_rgb(0x30, 0x4d, 0x2e),
+            dim: Color32::from_rgb(0x4c, 0x6b, 0x49),
+            accent: Color32::from_rgb(0x18, 0x85, 0x21),
+            accent_hover: Color32::from_rgb(0x12, 0x6e, 0x19),
             on_accent: Color32::from_rgb(0xff, 0xff, 0xff),
             danger: Color32::from_rgb(0xc0, 0x39, 0x1b),
             warning: Color32::from_rgb(0x8f, 0x5a, 0x00),
-            overlay: Color32::from_rgb(0xf6, 0xfb, 0xf0),
+            overlay: Color32::from_rgb(0xf8, 0xfd, 0xf7),
             shadow: Color32::from_black_alpha(50),
             tint: Color32::TRANSPARENT,
         }
@@ -101,28 +101,28 @@ impl Palette {
         if *self == Self::dark() {
             return Some((
                 [
-                    Color32::from_rgb(0x14, 0xb8, 0x66),
-                    Color32::from_rgb(0x78, 0xdf, 0x4a),
-                    Color32::from_rgb(0xd4, 0xf2, 0x3d),
+                    Color32::from_rgb(0x0e, 0xd4, 0x5a),
+                    Color32::from_rgb(0x5c, 0xf2, 0x36),
+                    Color32::from_rgb(0xb8, 0xff, 0x3b),
                 ],
                 [
-                    Color32::from_rgb(0x0a, 0x3b, 0x1c),
-                    Color32::from_rgb(0x1a, 0x3d, 0x09),
-                    Color32::from_rgb(0x35, 0x3b, 0x08),
+                    Color32::from_rgb(0x0d, 0x44, 0x10),
+                    Color32::from_rgb(0x06, 0x21, 0x08),
+                    Color32::from_rgb(0x03, 0x08, 0x03),
                 ],
             ));
         }
         if *self == Self::light() {
             return Some((
                 [
-                    Color32::from_rgb(0x0a, 0x82, 0x48),
-                    Color32::from_rgb(0x35, 0x87, 0x16),
-                    Color32::from_rgb(0x5c, 0x7a, 0x06),
+                    Color32::from_rgb(0x0b, 0x85, 0x48),
+                    Color32::from_rgb(0x18, 0x85, 0x21),
+                    Color32::from_rgb(0x56, 0x82, 0x08),
                 ],
                 [
-                    Color32::from_rgb(0xb8, 0xf2, 0xc0),
-                    Color32::from_rgb(0xd9, 0xf5, 0xb3),
-                    Color32::from_rgb(0xed, 0xf5, 0xa6),
+                    Color32::from_rgb(0x9e, 0xf5, 0x9b),
+                    Color32::from_rgb(0xdc, 0xfa, 0xd9),
+                    Color32::from_rgb(0xf8, 0xfc, 0xf7),
                 ],
             ));
         }
@@ -1379,23 +1379,22 @@ pub(crate) mod tests {
         hue.rem_euclid(360.0)
     }
 
-    /// Volt Dark and Volt Light keep the emerald-to-volt-to-lime gradient.
+    /// Volt Dark and Volt Light keep the neon-green-to-lime button gradient
+    /// and green-to-black / green-to-white backdrop.
     #[test]
     fn every_dame_palette_keeps_the_sunset_hues() {
         let palettes = dame_palettes();
         assert_eq!(palettes.len(), 2);
         for palette in palettes {
-            for stops in [palette.sunset(), palette.sunset_backdrop()] {
-                let [emerald, green, lime] = stops.expect("a Volt palette").map(hue);
-                assert!((125.0..=195.0).contains(&emerald), "{palette:?}: {emerald}");
-                assert!((80.0..=168.0).contains(&green), "{palette:?}: {green}");
-                assert!((60.0..=110.0).contains(&lime), "{palette:?}: {lime}");
-                assert!(
-                    emerald > green && green > lime,
-                    "{palette:?}: {emerald} -> {green} -> {lime}"
-                );
-            }
-            // The accent belongs to the Volt green-lime range.
+            let [emerald, green, lime] = palette.sunset().expect("a Volt palette").map(hue);
+            assert!((125.0..=195.0).contains(&emerald), "{palette:?}: {emerald}");
+            assert!((80.0..=168.0).contains(&green), "{palette:?}: {green}");
+            assert!((60.0..=110.0).contains(&lime), "{palette:?}: {lime}");
+            assert!(
+                emerald > green && green > lime,
+                "{palette:?}: {emerald} -> {green} -> {lime}"
+            );
+            // The accent belongs to the Volt neon-green range.
             let accent = hue(palette.accent);
             assert!((70.0..=175.0).contains(&accent), "{palette:?}: {accent}");
         }
@@ -1514,14 +1513,19 @@ pub(crate) mod tests {
             }
         };
         for palette in dame_palettes() {
-            let stops = palette.sunset_backdrop().expect("sunset backdrop");
-            for stop in stops {
-                assert!(hsl_saturation(stop) >= 0.65, "{stop:?}");
+            let [top, mid, bottom] = palette.sunset_backdrop().expect("volt backdrop");
+            for stop in [top, mid, bottom] {
                 assert!(contrast(stop, palette.text) >= 10.0, "{stop:?}");
                 assert!(contrast(stop, palette.secondary) >= 4.5, "{stop:?}");
             }
+            // Top is vivid neon green; bottom fades toward black (dark) or white (light).
+            assert!(hsl_saturation(top) >= 0.60, "{top:?}");
+            if palette.dark {
+                assert!(luminance(top) > luminance(mid) && luminance(mid) > luminance(bottom));
+            } else {
+                assert!(luminance(top) < luminance(mid) && luminance(mid) < luminance(bottom));
+            }
             for bg in [palette.window, palette.panel, palette.surface] {
-                assert!(hsl_saturation(bg) >= 0.45, "{bg:?}");
                 assert!(contrast(bg, palette.text) >= 10.0, "{bg:?}");
                 assert!(contrast(bg, palette.secondary) >= 4.5, "{bg:?}");
             }
