@@ -327,7 +327,12 @@ fn title_lines(c: &mut Canvas, x0: i64, x1: i64, y: i64) {
 /// A raised button with pixel art on it.
 fn button(canvas: &mut Canvas, area: Box, pressed: bool, rows: &str) {
     if pressed {
-        canvas.bevel(area, pal().surface_active, pal().window, pal().surface_hover);
+        canvas.bevel(
+            area,
+            pal().surface_active,
+            pal().window,
+            pal().surface_hover,
+        );
         canvas.glyph_centred(area, rows, pal().accent, 1);
     } else {
         canvas.bevel(area, pal().surface, pal().surface_hover, pal().window);
@@ -340,7 +345,12 @@ fn label_button(canvas: &mut Canvas, area: Box, pressed: bool, on: bool, label: 
     let color = if on { pal().accent } else { pal().dim };
     let (x, y, width, height) = area;
     if pressed {
-        canvas.bevel(area, pal().surface_active, pal().window, pal().surface_hover);
+        canvas.bevel(
+            area,
+            pal().surface_active,
+            pal().window,
+            pal().surface_hover,
+        );
         canvas.text_centred((x + 1, y + 1, width, height), label, color);
     } else {
         canvas.bevel(area, pal().surface, pal().surface_hover, pal().window);
@@ -359,9 +369,19 @@ fn display(canvas: &mut Canvas, area: Box) {
 fn thumb(canvas: &mut Canvas, area: Box, pressed: bool) {
     let (x, y, width, height) = area;
     let (fill, light, dark, groove) = if pressed {
-        (pal().accent, pal().accent, pal().accent_dark, pal().on_accent)
+        (
+            pal().accent,
+            pal().accent,
+            pal().accent_dark,
+            pal().on_accent,
+        )
     } else {
-        (pal().surface_hover, pal().surface_active, pal().window, pal().dim)
+        (
+            pal().surface_hover,
+            pal().surface_active,
+            pal().window,
+            pal().dim,
+        )
     };
     canvas.bevel(area, fill, light, dark);
     canvas.rect(x + width / 2 - 2, y + 2, 1, height - 4, groove);
@@ -433,7 +453,11 @@ fn titlebar_sheet() -> Canvas {
 
     for (x, y, pressed) in [(0, 0, false), (0, 9, true)] {
         c.rect(x, y, 9, 9, pal().surface);
-        let disc = if pressed { pal().accent_dark } else { pal().accent };
+        let disc = if pressed {
+            pal().accent_dark
+        } else {
+            pal().accent
+        };
         c.logo(x + 4, y + 4, 4, disc, pal().on_accent);
     }
     let small: [(i64, i64, &str); 8] = [
@@ -579,7 +603,12 @@ fn playpaus_sheet() -> Canvas {
         "#...../##..../###.../####../###.../##..../#.....",
         pal().accent,
     );
-    c.glyph(10, 1, "##.##/##.##/##.##/##.##/##.##/##.##/##.##", pal().accent);
+    c.glyph(
+        10,
+        1,
+        "##.##/##.##/##.##/##.##/##.##/##.##/##.##",
+        pal().accent,
+    );
     c.rect(19, 1, 7, 7, pal().accent);
     c.rect(39, 3, 3, 3, pal().accent);
     c
@@ -632,7 +661,12 @@ fn text_sheet() -> Canvas {
     let mut c = Canvas::new(155, 18, pal().window);
     for (character, rows) in FONT {
         let (row, column) = font::cell(*character);
-        c.glyph(i64::from(5 * column), i64::from(6 * row), rows, pal().secondary);
+        c.glyph(
+            i64::from(5 * column),
+            i64::from(6 * row),
+            rows,
+            pal().secondary,
+        );
     }
     c
 }
@@ -720,7 +754,12 @@ fn pledit_sheet() -> Canvas {
         ".#./###/.../###/###",
     ];
     for (index, rows) in mini.into_iter().enumerate() {
-        c.glyph_centred((129 + 10 * index as i64, 94, 10, 10), rows, pal().secondary, 0);
+        c.glyph_centred(
+            (129 + 10 * index as i64, 94, 10, 10),
+            rows,
+            pal().secondary,
+            0,
+        );
     }
     display(&mut c, (189, 93, 27, 12));
     label_button(&mut c, (232, 80, 22, 18), false, false, "");
@@ -757,7 +796,10 @@ fn eqmain_sheet() -> Canvas {
         let width = 5 * label.len() as i64 - 1;
         c.text(centre - width / 2, 104, label, pal().dim);
     }
-    for (y, color, button) in [(134, pal().text, pal().secondary), (149, pal().dim, pal().dim)] {
+    for (y, color, button) in [
+        (134, pal().text, pal().secondary),
+        (149, pal().dim, pal().dim),
+    ] {
         c.rect(0, y, 275, 14, pal().surface);
         c.frame((0, y, 275, 14), pal().outline);
         c.text_centred((0, y + 1, 275, 12), "EQUALIZER", color);
@@ -911,7 +953,13 @@ fn gen_sheet() -> Canvas {
     c.glyph_centred((148, 42, 9, 9), CLOSE, pal().text, 0);
     // The corner that resizes.
     for step in 0..3 {
-        c.rect(106 + 4 * step, 67 - 3 * step, 3 * (3 - step) + 1, 1, pal().dim);
+        c.rect(
+            106 + 4 * step,
+            67 - 3 * step,
+            3 * (3 - step) + 1,
+            1,
+            pal().dim,
+        );
     }
     // The letters, each on a cell of its own, focused then not.
     for (y, color) in [(88, pal().text), (96, pal().dim)] {
@@ -946,12 +994,14 @@ fn genex_sheet() -> Canvas {
     c
 }
 
-
 /// Background, grid, sixteen spectrum bands from the top down, the
 /// oscilloscope's five shades, and the peak marks.
 fn viscolor_txt() -> String {
     let line = |color: Rgb, note: &str| format!("{},{},{} // {note}", color[0], color[1], color[2]);
-    let mut lines = vec![line(pal().window, "background"), line(pal().outline, "grid")];
+    let mut lines = vec![
+        line(pal().window, "background"),
+        line(pal().outline, "grid"),
+    ];
     for band in 0..16u8 {
         let (from, to, t) = if band <= 7 {
             (pal().vis_high, pal().vis_mid, f32::from(band) / 7.0)
@@ -965,7 +1015,13 @@ fn viscolor_txt() -> String {
         };
         lines.push(line([mix(0), mix(1), mix(2)], &format!("band {band}")));
     }
-    for shade in [pal().vis_high, pal().vis_mid, pal().vis_mid, pal().vis_low, pal().vis_low] {
+    for shade in [
+        pal().vis_high,
+        pal().vis_mid,
+        pal().vis_mid,
+        pal().vis_low,
+        pal().vis_low,
+    ] {
         lines.push(line(shade, "oscilloscope"));
     }
     lines.push(line(pal().text, "peaks"));
@@ -1085,7 +1141,10 @@ fn build_archive(palette: SkinPalette) -> Vec<u8> {
         .iter()
         .map(|(sheet, canvas)| (format!("{}.bmp", sheet.file_stem()), canvas.bmp()))
         .collect();
-    files.push(("pledit.txt".to_string(), pal().pledit_txt.as_bytes().to_vec()));
+    files.push((
+        "pledit.txt".to_string(),
+        pal().pledit_txt.as_bytes().to_vec(),
+    ));
     files.push(("viscolor.txt".to_string(), viscolor_txt().into_bytes()));
     let entries: Vec<(&str, &[u8], bool)> = files
         .iter()
