@@ -39,49 +39,49 @@ pub struct Palette {
 }
 
 impl Palette {
-    // Volt Dark: luminous neon green at top fading into deep black at bottom.
+    // Volt Dark: vivid neon green across the top and middle fading into deep black.
     pub fn dark() -> Self {
         Self {
             dark: true,
-            window: Color32::from_rgb(0x05, 0x0b, 0x04),
-            panel: Color32::from_rgb(0x08, 0x14, 0x07),
-            surface: Color32::from_rgb(0x0e, 0x21, 0x0c),
-            surface_hover: Color32::from_rgb(0x16, 0x30, 0x14),
-            surface_active: Color32::from_rgb(0x1f, 0x45, 0x1c),
-            outline: Color32::from_rgb(0x1e, 0x40, 0x1b),
-            text: Color32::from_rgb(0xf0, 0xf7, 0xed),
-            secondary: Color32::from_rgb(0xb2, 0xc9, 0xac),
-            dim: Color32::from_rgb(0x88, 0xa3, 0x82),
+            window: Color32::from_rgb(0x06, 0x12, 0x05),
+            panel: Color32::from_rgb(0x0b, 0x1f, 0x09),
+            surface: Color32::from_rgb(0x11, 0x2e, 0x0f),
+            surface_hover: Color32::from_rgb(0x18, 0x40, 0x16),
+            surface_active: Color32::from_rgb(0x22, 0x57, 0x1f),
+            outline: Color32::from_rgb(0x23, 0x52, 0x1f),
+            text: Color32::from_rgb(0xf5, 0xfb, 0xf3),
+            secondary: Color32::from_rgb(0xd2, 0xe6, 0xce),
+            dim: Color32::from_rgb(0x9b, 0xb8, 0x96),
             accent: Color32::from_rgb(0x5c, 0xf2, 0x36),
             accent_hover: Color32::from_rgb(0x80, 0xf7, 0x5e),
             on_accent: Color32::from_rgb(0x05, 0x12, 0x04),
             danger: Color32::from_rgb(0xff, 0x6b, 0x6b),
             warning: Color32::from_rgb(0xe8, 0xd4, 0x4d),
-            overlay: Color32::from_rgb(0x0c, 0x1c, 0x0a),
+            overlay: Color32::from_rgb(0x0e, 0x26, 0x0c),
             shadow: Color32::from_black_alpha(150),
             tint: Color32::TRANSPARENT,
         }
     }
 
-    // Volt Light: bright neon green at top fading into clean white at bottom.
+    // Volt Light: vibrant neon green across the top and middle fading into airy mint-white.
     pub fn light() -> Self {
         Self {
             dark: false,
-            window: Color32::from_rgb(0xf2, 0xfa, 0xf0),
-            panel: Color32::from_rgb(0xf6, 0xfc, 0xf5),
-            surface: Color32::from_rgb(0xfa, 0xff, 0xfa),
-            surface_hover: Color32::from_rgb(0xe2, 0xf5, 0xdf),
-            surface_active: Color32::from_rgb(0xcd, 0xec, 0xc9),
-            outline: Color32::from_rgb(0xa3, 0xd4, 0x9e),
-            text: Color32::from_rgb(0x0a, 0x17, 0x09),
-            secondary: Color32::from_rgb(0x30, 0x4d, 0x2e),
-            dim: Color32::from_rgb(0x4c, 0x6b, 0x49),
-            accent: Color32::from_rgb(0x18, 0x85, 0x21),
-            accent_hover: Color32::from_rgb(0x12, 0x6e, 0x19),
+            window: Color32::from_rgb(0xd6, 0xf2, 0xd3),
+            panel: Color32::from_rgb(0xe1, 0xf6, 0xde),
+            surface: Color32::from_rgb(0xed, 0xf9, 0xeb),
+            surface_hover: Color32::from_rgb(0xc3, 0xeb, 0xbf),
+            surface_active: Color32::from_rgb(0xad, 0xe0, 0xa8),
+            outline: Color32::from_rgb(0x78, 0xc2, 0x72),
+            text: Color32::from_rgb(0x07, 0x14, 0x06),
+            secondary: Color32::from_rgb(0x21, 0x40, 0x1f),
+            dim: Color32::from_rgb(0x3a, 0x5e, 0x37),
+            accent: Color32::from_rgb(0x16, 0x85, 0x20),
+            accent_hover: Color32::from_rgb(0x10, 0x6e, 0x18),
             on_accent: Color32::from_rgb(0xff, 0xff, 0xff),
             danger: Color32::from_rgb(0xc0, 0x39, 0x1b),
             warning: Color32::from_rgb(0x8f, 0x5a, 0x00),
-            overlay: Color32::from_rgb(0xf8, 0xfd, 0xf7),
+            overlay: Color32::from_rgb(0xe8, 0xf8, 0xe6),
             shadow: Color32::from_black_alpha(50),
             tint: Color32::TRANSPARENT,
         }
@@ -106,9 +106,9 @@ impl Palette {
                     Color32::from_rgb(0xb8, 0xff, 0x3b),
                 ],
                 [
-                    Color32::from_rgb(0x0d, 0x44, 0x10),
-                    Color32::from_rgb(0x06, 0x21, 0x08),
-                    Color32::from_rgb(0x03, 0x08, 0x03),
+                    Color32::from_rgb(0x1b, 0x7a, 0x1e),
+                    Color32::from_rgb(0x0f, 0x47, 0x12),
+                    Color32::from_rgb(0x04, 0x09, 0x04),
                 ],
             ));
         }
@@ -116,13 +116,13 @@ impl Palette {
             return Some((
                 [
                     Color32::from_rgb(0x0b, 0x85, 0x48),
-                    Color32::from_rgb(0x18, 0x85, 0x21),
+                    Color32::from_rgb(0x16, 0x85, 0x20),
                     Color32::from_rgb(0x56, 0x82, 0x08),
                 ],
                 [
-                    Color32::from_rgb(0x9e, 0xf5, 0x9b),
-                    Color32::from_rgb(0xdc, 0xfa, 0xd9),
-                    Color32::from_rgb(0xf8, 0xfc, 0xf7),
+                    Color32::from_rgb(0x58, 0xe6, 0x54),
+                    Color32::from_rgb(0xa2, 0xf2, 0x9e),
+                    Color32::from_rgb(0xe8, 0xf9, 0xe6),
                 ],
             ));
         }
@@ -1515,10 +1515,13 @@ pub(crate) mod tests {
         for palette in dame_palettes() {
             let [top, mid, bottom] = palette.sunset_backdrop().expect("volt backdrop");
             for stop in [top, mid, bottom] {
+                assert!(contrast(stop, palette.text) >= 4.5, "{stop:?}");
+            }
+            for stop in [mid, bottom] {
                 assert!(contrast(stop, palette.text) >= 10.0, "{stop:?}");
                 assert!(contrast(stop, palette.secondary) >= 4.5, "{stop:?}");
             }
-            // Top is vivid neon green; bottom fades toward black (dark) or white (light).
+            // Top is vivid neon green; bottom fades toward black (dark) or light mint-white (light).
             assert!(hsl_saturation(top) >= 0.60, "{top:?}");
             if palette.dark {
                 assert!(luminance(top) > luminance(mid) && luminance(mid) > luminance(bottom));
