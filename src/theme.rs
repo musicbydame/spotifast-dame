@@ -63,25 +63,25 @@ impl Palette {
         }
     }
 
-    // Volt Light: vibrant neon green across the top and middle fading into airy mint-white.
+    // Volt Light: same Volt neon green as dark mode, fading into airy mint-white.
     pub fn light() -> Self {
         Self {
             dark: false,
-            window: Color32::from_rgb(0xd6, 0xf2, 0xd3),
-            panel: Color32::from_rgb(0xe1, 0xf6, 0xde),
-            surface: Color32::from_rgb(0xed, 0xf9, 0xeb),
-            surface_hover: Color32::from_rgb(0xc3, 0xeb, 0xbf),
-            surface_active: Color32::from_rgb(0xad, 0xe0, 0xa8),
-            outline: Color32::from_rgb(0x78, 0xc2, 0x72),
-            text: Color32::from_rgb(0x07, 0x14, 0x06),
-            secondary: Color32::from_rgb(0x21, 0x40, 0x1f),
-            dim: Color32::from_rgb(0x3a, 0x5e, 0x37),
-            accent: Color32::from_rgb(0x16, 0x85, 0x20),
-            accent_hover: Color32::from_rgb(0x10, 0x6e, 0x18),
-            on_accent: Color32::from_rgb(0xff, 0xff, 0xff),
+            window: Color32::from_rgb(0xd4, 0xf2, 0xcc),
+            panel: Color32::from_rgb(0xe0, 0xf6, 0xda),
+            surface: Color32::from_rgb(0xed, 0xf9, 0xe9),
+            surface_hover: Color32::from_rgb(0xbf, 0xeb, 0xb5),
+            surface_active: Color32::from_rgb(0xa8, 0xe0, 0x9c),
+            outline: Color32::from_rgb(0x6e, 0xc2, 0x5d),
+            text: Color32::from_rgb(0x05, 0x12, 0x04),
+            secondary: Color32::from_rgb(0x1a, 0x38, 0x17),
+            dim: Color32::from_rgb(0x31, 0x57, 0x2d),
+            accent: Color32::from_rgb(0x18, 0x96, 0x14),
+            accent_hover: Color32::from_rgb(0x12, 0x7d, 0x0f),
+            on_accent: Color32::from_rgb(0x05, 0x12, 0x04),
             danger: Color32::from_rgb(0xc0, 0x39, 0x1b),
             warning: Color32::from_rgb(0x8f, 0x5a, 0x00),
-            overlay: Color32::from_rgb(0xe8, 0xf8, 0xe6),
+            overlay: Color32::from_rgb(0xe6, 0xf7, 0xe1),
             shadow: Color32::from_black_alpha(50),
             tint: Color32::TRANSPARENT,
         }
@@ -115,14 +115,14 @@ impl Palette {
         if *self == Self::light() {
             return Some((
                 [
-                    Color32::from_rgb(0x0b, 0x85, 0x48),
-                    Color32::from_rgb(0x16, 0x85, 0x20),
-                    Color32::from_rgb(0x56, 0x82, 0x08),
+                    Color32::from_rgb(0x0e, 0xd4, 0x5a),
+                    Color32::from_rgb(0x5c, 0xf2, 0x36),
+                    Color32::from_rgb(0xb8, 0xff, 0x3b),
                 ],
                 [
-                    Color32::from_rgb(0x58, 0xe6, 0x54),
-                    Color32::from_rgb(0xa2, 0xf2, 0x9e),
-                    Color32::from_rgb(0xe8, 0xf9, 0xe6),
+                    Color32::from_rgb(0x2a, 0xb8, 0x23),
+                    Color32::from_rgb(0x7e, 0xe8, 0x68),
+                    Color32::from_rgb(0xe6, 0xf7, 0xe1),
                 ],
             ));
         }
