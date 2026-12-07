@@ -230,7 +230,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, data: &Prerelease) {
             )
             .on_hover_text(gettext(locale, "Pre-save on Spotify"));
         save_button.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, save_label.as_ref())
+            egui::WidgetInfo::labeled(egui::Role::Button, enabled, save_label.as_ref())
         });
         if enabled && !saved {
             theme::sunset_button(ui, save_button.rect, 24.0, &palette, save_button.hovered());
@@ -369,7 +369,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, data: &Prerelease) {
                 Sense::click(),
             );
             play.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, gettext(locale, "Play"))
+                egui::WidgetInfo::labeled(egui::Role::Button, true, gettext(locale, "Play"))
             });
             play_clicked = play.clicked();
         } else {
