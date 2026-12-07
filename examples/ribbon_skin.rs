@@ -514,10 +514,10 @@ fn switch(on: bool) -> RgbaImage {
     out.view_crop(20, 10)
 }
 
-const WHITE: Color = [0.95, 0.957, 0.965];
-const SOFT: Color = [0.66, 0.69, 0.74];
-const GREEN: Color = [0.325, 0.859, 0.427];
-const BRIGHT: Color = [0.337, 0.882, 0.533];
+const WHITE: Color = [0.945, 0.961, 0.910];
+const SOFT: Color = [0.682, 0.722, 0.604];
+const GREEN: Color = [0.620, 0.910, 0.263];
+const BRIGHT: Color = [0.698, 0.937, 0.404];
 
 fn body(files: &mut Vec<(String, Vec<u8>)>) {
     let source = read("plate.png");

@@ -5125,7 +5125,9 @@ impl App {
             && self.winamp.worn != self.settings.skin
         {
             match self.settings.skin.clone() {
-                None => self.winamp.wear(None, crate::skin::Skin::builtin()),
+                None => self
+                    .winamp
+                    .wear(None, crate::skin::Skin::builtin_for_theme(self.palette.dark)),
                 Some(name) => self.winamp.load(name, &self.dirs.skins_dir(), ctx),
             }
         }
@@ -5931,26 +5933,39 @@ impl App {
     }
 
     /// Adds the desktop's palettes (Omarchy on Linux) for a normal launch,
-    /// and installs the sunset palettes off the UI thread.
+    /// and cleans up retired preset theme files off the UI thread.
     pub fn enable_desktop_themes(&mut self, waker: &Waker) {
         theme::enable_desktop_themes(&mut self.custom_themes);
+        if let Some(name) = self.settings.custom_theme.as_deref()
+            && theme::RETIRED_PRESET_THEMES.contains(&name)
+        {
+            self.settings.theme = match name {
+                "Dew.json" | "Meadow.json" | "Dawn.json" | "Golden Hour.json" => {
+                    ThemeChoice::Light
+                }
+                _ => ThemeChoice::Dark,
+            };
+            self.settings.custom_theme = None;
+            self.settings.custom_theme_cache = None;
+            self.mark_settings_dirty();
+        }
         let directory = self.dirs.config.join("themes");
         let (sender, receiver) = std::sync::mpsc::channel();
         let waker = waker.clone();
         let spawned = std::thread::Builder::new()
-            .name("spotifast-sunset-themes".into())
+            .name("spotifast-retire-themes".into())
             .spawn(move || {
-                let wrote = theme::install_sunset_themes(&directory).unwrap_or_else(|error| {
-                    log::warn!("unable to install the sunset palettes: {error}");
+                let changed = theme::retire_sunset_themes(&directory).unwrap_or_else(|error| {
+                    log::warn!("unable to clean up retired palettes: {error}");
                     false
                 });
-                if sender.send(wrote).is_ok() {
+                if sender.send(changed).is_ok() {
                     waker.wake();
                 }
             });
         match spawned {
             Ok(_) => self.sunset_install = Some(receiver),
-            Err(error) => log::warn!("unable to start the sunset palette installer: {error}"),
+            Err(error) => log::warn!("unable to start the theme cleanup thread: {error}"),
         }
     }
 
@@ -6072,6 +6087,10 @@ impl App {
             self.palette = palette;
             theme::apply(ctx, &self.palette);
             crate::motion::apply(ctx, self.motion.reduced());
+            if self.winamp.worn.is_none() {
+                self.winamp
+                    .wear(None, crate::skin::Skin::builtin_for_theme(self.palette.dark));
+            }
             self.applied_dark = Some(dark);
             self.accents.clear();
             self.accent_pending.clear();

@@ -288,7 +288,7 @@ impl NotchIcons {
 }
 
 fn green_accent() -> Retained<NSColor> {
-    NSColor::colorWithRed_green_blue_alpha(30.0 / 255.0, 215.0 / 255.0, 96.0 / 255.0, 1.0)
+    NSColor::colorWithRed_green_blue_alpha(158.0 / 255.0, 232.0 / 255.0, 67.0 / 255.0, 1.0)
 }
 
 fn inactive_button_tint() -> Retained<NSColor> {
@@ -1330,19 +1330,19 @@ fn handle_draw_canvas(_view: &SpotifastCanvasView, _dirty: NSRect) {
     let card_rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(card_w, card_h));
 
     // 1. Panel background: Subtle dark glass fill on top of HUDWindow blur.
-    //    Matches Spotifast's dark panel palette.panel (0x15, 0x18, 0x1c).
+    //    Matches Spotifast's Volt dark panel palette.panel (0x16, 0x26, 0x09).
     let base_path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(card_rect, 18.0, 18.0);
-    NSColor::colorWithRed_green_blue_alpha(0.08, 0.09, 0.11, 0.78).set();
+    NSColor::colorWithRed_green_blue_alpha(22.0 / 255.0, 38.0 / 255.0, 9.0 / 255.0, 0.84).set();
     base_path.fill();
 
-    // 2. 1px crisp outline: Matches Spotifast's palette.outline (0x2a, 0x30, 0x38).
+    // 2. 1px crisp outline: Matches Spotifast's Volt palette.outline (0x32, 0x52, 0x19).
     let border_rect = NSRect::new(
         NSPoint::new(0.5, 0.5),
         NSSize::new(card_w - 1.0, card_h - 1.0),
     );
     let border_path =
         NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(border_rect, 18.0, 18.0);
-    NSColor::colorWithRed_green_blue_alpha(0.16, 0.19, 0.22, 0.75).set();
+    NSColor::colorWithRed_green_blue_alpha(50.0 / 255.0, 82.0 / 255.0, 25.0 / 255.0, 0.85).set();
     unsafe {
         let () = objc2::msg_send![&border_path, setLineWidth: 1.0f64];
     }
@@ -1428,7 +1428,7 @@ fn handle_draw_canvas(_view: &SpotifastCanvasView, _dirty: NSRect) {
     let center_x = card_w / 2.0;
     let disc_rect = NSRect::new(NSPoint::new(center_x - 18.0, 97.0), NSSize::new(36.0, 36.0));
     let disc_path = NSBezierPath::bezierPathWithOvalInRect(disc_rect);
-    NSColor::colorWithRed_green_blue_alpha(0.95, 0.96, 0.97, 1.0).set(); // palette.text (#f2f4f6)
+    NSColor::colorWithRed_green_blue_alpha(241.0 / 255.0, 245.0 / 255.0, 232.0 / 255.0, 1.0).set(); // palette.text (#f1f5e8)
     disc_path.fill();
 }
 

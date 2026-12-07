@@ -305,6 +305,20 @@ impl Skin {
         BUILTIN.clone()
     }
 
+    /// The light-mode counterpart of [`Skin::builtin`], drawn in Volt Light.
+    pub fn builtin_light() -> Arc<Skin> {
+        BUILTIN_LIGHT.clone()
+    }
+
+    /// The built-in skin matching the active light or dark theme.
+    pub fn builtin_for_theme(dark: bool) -> Arc<Skin> {
+        if dark {
+            Self::builtin()
+        } else {
+            Self::builtin_light()
+        }
+    }
+
     /// The Windows Media Player skin Spotifast ships, read as any other is.
     pub fn ribbon() -> Result<Skin, SkinError> {
         Skin::from_archive(RIBBON, RIBBON_ARCHIVE)
@@ -450,12 +464,20 @@ pub const WIDE: &str = "Spotifast Wide";
 pub const SHIPPED: [&str; 2] = [RIBBON, WIDE];
 
 const BUILTIN_ARCHIVE: &[u8] = include_bytes!("../../assets/skins/spotifast.wsz");
+const BUILTIN_LIGHT_ARCHIVE: &[u8] = include_bytes!("../../assets/skins/spotifast-light.wsz");
 /// Cut and packed by `examples/ribbon_skin.rs`.
 const RIBBON_ARCHIVE: &[u8] = include_bytes!("../../assets/skins/spotifast-ribbon.wmz");
 const WIDE_ARCHIVE: &[u8] = include_bytes!("../../assets/skins/spotifast-wide.wmz");
 
 static BUILTIN: LazyLock<Arc<Skin>> = LazyLock::new(|| {
     Arc::new(Skin::from_archive("Spotifast", BUILTIN_ARCHIVE).expect("the built-in skin reads"))
+});
+
+static BUILTIN_LIGHT: LazyLock<Arc<Skin>> = LazyLock::new(|| {
+    Arc::new(
+        Skin::from_archive("Spotifast Light", BUILTIN_LIGHT_ARCHIVE)
+            .expect("the built-in light skin reads"),
+    )
 });
 
 #[cfg(test)]

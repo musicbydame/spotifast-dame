@@ -184,7 +184,7 @@ pub(crate) fn draw_miniplayer_visualizer(
         }
         PlayerBarVis::Vellum | PlayerBarVis::Occultation | PlayerBarVis::LongExposure => {
             let fading = ui.ctx().data(|data| {
-                data.get_temp::<Exposure>(egui::Id::new(MINIPLAYER_EXPOSURE_ID))
+                data.get_temp::<Exposure>(egui::Id::unique(MINIPLAYER_EXPOSURE_ID))
                     .is_some_and(|state| state.fading())
             });
             if !sounding && app.winamp.bar_analyser.settled() && !fading {
@@ -274,7 +274,7 @@ fn visualizer(app: &mut App, ui: &egui::Ui, rect: Rect, now: Option<&NowPlaying>
         }
         PlayerBarVis::Vellum | PlayerBarVis::Occultation | PlayerBarVis::LongExposure => {
             let fading = ui.ctx().data(|data| {
-                data.get_temp::<Exposure>(egui::Id::new(EXPOSURE_ID))
+                data.get_temp::<Exposure>(egui::Id::unique(EXPOSURE_ID))
                     .is_some_and(|state| state.fading())
             });
             if !sounding && app.player_bar_analyser.settled() && !fading {
@@ -771,7 +771,7 @@ fn exposure(
     let bass = levels.iter().take(levels.len() / 8).sum::<f32>() / (levels.len() / 8).max(1) as f32;
     let flashes = !crate::motion::reduced(ctx);
     let (trails, progress, afterglow, flash, fading) = ctx.data_mut(|data| {
-        let state = data.get_temp_mut_or_default::<Exposure>(egui::Id::new(exposure_id));
+        let state = data.get_temp_mut_or_default::<Exposure>(egui::Id::unique(exposure_id));
         state.step(levels, bass, now, flashes);
         let progress = if mode == PlayerBarVis::LongExposure {
             state.trail(&level, now)

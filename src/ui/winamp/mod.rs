@@ -926,10 +926,43 @@ pub(super) fn menu<R>(
     contents: impl FnOnce(&mut Ui) -> R,
 ) -> Option<egui::InnerResponse<R>> {
     let rgb = |[r, g, b]: [u8; 3]| egui::Color32::from_rgb(r, g, b);
-    let text = rgb(skin.playlist.normal);
-    let current = rgb(skin.playlist.current);
-    let background = rgb(skin.playlist.normal_background);
-    let selected = rgb(skin.playlist.selected_background);
+    menu_with_colors(
+        popup,
+        rgb(skin.playlist.normal),
+        rgb(skin.playlist.current),
+        rgb(skin.playlist.normal_background),
+        rgb(skin.playlist.selected_background),
+        unit,
+        contents,
+    )
+}
+
+pub(super) fn palette_menu<R>(
+    popup: egui::Popup<'_>,
+    palette: &crate::theme::Palette,
+    unit: f32,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    menu_with_colors(
+        popup,
+        palette.text,
+        palette.accent,
+        palette.panel,
+        palette.surface_active,
+        unit,
+        contents,
+    )
+}
+
+fn menu_with_colors<R>(
+    popup: egui::Popup<'_>,
+    text: egui::Color32,
+    current: egui::Color32,
+    background: egui::Color32,
+    selected: egui::Color32,
+    unit: f32,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
     let font = menu_font(unit);
     let margin = unit.max(1.0).round();
     let style = move |style: &mut egui::Style| {

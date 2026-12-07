@@ -48,12 +48,12 @@
       <BUTTON id="closeButton" left="382" top="52" onClick="shutDown();" upToolTip="Close" image="w_close.png" hoverImage="w_close_hover.png" downImage="w_close_down.png"/>
 
       <SUBVIEW id="nowPage" left="0" top="0" width="460" height="180" passThrough="true">
-        <TEXT id="title" left="134" top="38" width="186" height="18" fontSize="11" fontStyle="bold" foregroundColor="#f2f4f6"
+        <TEXT id="title" left="134" top="38" width="186" height="18" fontSize="11" fontStyle="bold" foregroundColor="#f1f5e8"
               scrollingAmount="1" scrollingDelay="40" value=""/>
-        <TEXT id="artist" left="134" top="56" width="186" height="14" fontSize="8" foregroundColor="#a9b1bc"
+        <TEXT id="artist" left="134" top="56" width="186" height="14" fontSize="8" foregroundColor="#aeb89a"
               scrollingAmount="1" scrollingDelay="40" value=""/>
-        <EFFECTS id="wave" left="134" top="74" width="190" height="22" wave="true" foregroundColor="#53db6d" passThrough="true"/>
-        <TEXT id="time" left="134" top="100" width="36" height="13" fontSize="7" foregroundColor="#f2f4f6"
+        <EFFECTS id="wave" left="134" top="74" width="190" height="22" wave="true" foregroundColor="#9ee843" passThrough="true"/>
+        <TEXT id="time" left="134" top="100" width="36" height="13" fontSize="7" foregroundColor="#f1f5e8"
               value="wmpprop:player.controls.currentPositionString"/>
         <SEEKSLIDER id="seek" left="170" top="102" width="150" height="9" backgroundImage="seek_back.png" foregroundImage="seek_fill.png"
                     thumbImage="thumb.png" thumbHoverImage="thumb_hot.png" thumbDownImage="thumb_hot.png" slide="false" cursor="hand"/>
@@ -62,11 +62,11 @@
       </SUBVIEW>
 
       <SUBVIEW id="eqPage" left="0" top="0" width="460" height="180" visible="false" passThrough="true">
-        <TEXT left="22" top="42" width="90" height="17" fontSize="10" fontStyle="bold" foregroundColor="#f2f4f6" value="Equalizer"/>
+        <TEXT left="22" top="42" width="90" height="17" fontSize="10" fontStyle="bold" foregroundColor="#f1f5e8" value="Equalizer"/>
         <BUTTON id="eqPower" left="22" top="64" sticky="true" onClick="eq.enabled = down;" down="wmpprop:eq.enabled"
                 upToolTip="Turn the equalizer on" downToolTip="Turn the equalizer off"
                 image="switch_off.png" hoverImage="switch_off.png" downImage="switch_on.png"/>
-        <TEXT id="eqName" left="22" top="80" width="92" height="14" fontSize="8" foregroundColor="#a9b1bc" cursor="hand"
+        <TEXT id="eqName" left="22" top="80" width="92" height="14" fontSize="8" foregroundColor="#aeb89a" cursor="hand"
               value="wmpprop:eq.currentPresetTitle" onClick="eq.nextPreset();" toolTip="Next preset"/>
         <SLIDER id="preamp" left="122" top="42" width="9" height="78" direction="vertical" min="-12" max="12"
                 backgroundImage="eq_back.png" thumbImage="thumb.png" thumbHoverImage="thumb_hot.png" thumbDownImage="thumb_hot.png"
@@ -75,9 +75,9 @@
       </SUBVIEW>
 
       <SUBVIEW id="queuePage" left="0" top="0" width="460" height="180" visible="false" passThrough="true">
-        <TEXT left="22" top="42" width="84" height="17" fontSize="10" fontStyle="bold" foregroundColor="#f2f4f6" value="Queue"/>
-        <PLAYLIST id="queue" left="112" top="38" width="206" height="75" backgroundColor="none" foregroundColor="#a9b1bc"
-                  itemPlayingColor="#53db6d" itemSelectedColor="#f2f4f6" itemSelectedBackgroundColor="#2a3038"
+        <TEXT left="22" top="42" width="84" height="17" fontSize="10" fontStyle="bold" foregroundColor="#f1f5e8" value="Queue"/>
+        <PLAYLIST id="queue" left="112" top="38" width="206" height="75" backgroundColor="none" foregroundColor="#aeb89a"
+                  itemPlayingColor="#9ee843" itemSelectedColor="#f1f5e8" itemSelectedBackgroundColor="#20360f"
                   columns="name=Name;Duration=Time" columnsVisible="false" dropdownVisible="false" fontSize="7"
                   onClick="playRow();"/>
       </SUBVIEW>

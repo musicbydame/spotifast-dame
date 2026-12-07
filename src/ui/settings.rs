@@ -183,8 +183,7 @@ pub(crate) fn theme_picker(
             }
         });
     response.response.widget_info(|| {
-        let mut info =
-            egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), title);
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), title);
         info.current_text_value = Some(selected.to_string());
         info
     });

@@ -47,12 +47,12 @@
       <BUTTON id="closeButton" left="180" top="59" onClick="shutDown();" upToolTip="Close" image="w_close.png" hoverImage="w_close_hover.png" downImage="w_close_down.png"/>
 
       <SUBVIEW id="nowPage" left="0" top="0" width="240" height="420" passThrough="true">
-        <EFFECTS id="wave" left="63" top="205" width="125" height="24" wave="true" foregroundColor="#53db6d" passThrough="true"/>
-        <TEXT id="title" left="63" top="233" width="125" height="18" fontSize="11" fontStyle="bold" foregroundColor="#f2f4f6"
+        <EFFECTS id="wave" left="63" top="205" width="125" height="24" wave="true" foregroundColor="#9ee843" passThrough="true"/>
+        <TEXT id="title" left="63" top="233" width="125" height="18" fontSize="11" fontStyle="bold" foregroundColor="#f1f5e8"
               scrollingAmount="1" scrollingDelay="40" value=""/>
-        <TEXT id="artist" left="63" top="251" width="125" height="14" fontSize="8" foregroundColor="#a9b1bc"
+        <TEXT id="artist" left="63" top="251" width="125" height="14" fontSize="8" foregroundColor="#aeb89a"
               scrollingAmount="1" scrollingDelay="40" value=""/>
-        <TEXT id="time" left="63" top="267" width="60" height="13" fontSize="7" foregroundColor="#f2f4f6"
+        <TEXT id="time" left="63" top="267" width="60" height="13" fontSize="7" foregroundColor="#f1f5e8"
               value="wmpprop:player.controls.currentPositionString"/>
         <BUTTON id="paneButton" left="176" top="267" onClick="togglePane();" upToolTip="Album art or visualizer"
                 image="w_pane.png" hoverImage="w_pane_hover.png" downImage="w_pane_down.png"/>
@@ -61,7 +61,7 @@
       </SUBVIEW>
 
       <SUBVIEW id="eqPage" left="0" top="0" width="240" height="420" visible="false" passThrough="true">
-        <TEXT left="63" top="76" width="90" height="17" fontSize="10" fontStyle="bold" foregroundColor="#f2f4f6" value="Equalizer"/>
+        <TEXT left="63" top="76" width="90" height="17" fontSize="10" fontStyle="bold" foregroundColor="#f1f5e8" value="Equalizer"/>
         <BUTTON id="eqPower" left="168" top="79" sticky="true" onClick="eq.enabled = down;" down="wmpprop:eq.enabled"
                 upToolTip="Turn the equalizer on" downToolTip="Turn the equalizer off"
                 image="switch_off.png" hoverImage="switch_off.png" downImage="switch_on.png"/>
@@ -69,14 +69,14 @@
                 backgroundImage="eq_back.png" thumbImage="thumb.png" thumbHoverImage="thumb_hot.png" thumbDownImage="thumb_hot.png"
                 value="wmpprop:eq.preamp" value_onChange="eq.preamp = value;" cursor="hand" toolTip="Preamp"/>
 <!-- @bands -->
-        <TEXT id="eqName" left="63" top="258" width="125" height="14" fontSize="8" foregroundColor="#a9b1bc" cursor="hand"
+        <TEXT id="eqName" left="63" top="258" width="125" height="14" fontSize="8" foregroundColor="#aeb89a" cursor="hand"
               value="wmpprop:eq.currentPresetTitle" onClick="eq.nextPreset();" toolTip="Next preset"/>
       </SUBVIEW>
 
       <SUBVIEW id="queuePage" left="0" top="0" width="240" height="420" visible="false" passThrough="true">
-        <TEXT left="63" top="76" width="125" height="17" fontSize="10" fontStyle="bold" foregroundColor="#f2f4f6" value="Queue"/>
-        <PLAYLIST id="queue" left="60" top="98" width="134" height="195" backgroundColor="none" foregroundColor="#a9b1bc"
-                  itemPlayingColor="#53db6d" itemSelectedColor="#f2f4f6" itemSelectedBackgroundColor="#2a3038"
+        <TEXT left="63" top="76" width="125" height="17" fontSize="10" fontStyle="bold" foregroundColor="#f1f5e8" value="Queue"/>
+        <PLAYLIST id="queue" left="60" top="98" width="134" height="195" backgroundColor="none" foregroundColor="#aeb89a"
+                  itemPlayingColor="#9ee843" itemSelectedColor="#f1f5e8" itemSelectedBackgroundColor="#20360f"
                   columns="name=Name;Duration=Time" columnsVisible="false" dropdownVisible="false" fontSize="7"
                   onClick="playRow();"/>
       </SUBVIEW>

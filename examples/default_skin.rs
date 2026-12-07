@@ -19,24 +19,73 @@ type Rgb = [u8; 3];
 /// A box on a canvas: x, y, width, height.
 type Box = (i64, i64, i64, i64);
 
-// Spotifast's dark palette (src/theme.rs), so the window matches the app.
-const WINDOW: Rgb = [0x05, 0x1c, 0x14];
-const PANEL: Rgb = [0x08, 0x26, 0x1b];
-const SURFACE: Rgb = [0x0e, 0x36, 0x27];
-const SURFACE_HOVER: Rgb = [0x15, 0x46, 0x34];
-const SURFACE_ACTIVE: Rgb = [0x1e, 0x5e, 0x46];
-const OUTLINE: Rgb = [0x19, 0x4f, 0x3b];
-const TEXT: Rgb = [0xea, 0xf5, 0xef];
-const SECONDARY: Rgb = [0x9c, 0xb8, 0xaa];
-const DIM: Rgb = [0x7e, 0x9c, 0x8d];
-const ACCENT: Rgb = [0x53, 0xdb, 0x6d];
-const ON_ACCENT: Rgb = [0x04, 0x1b, 0x11];
-/// Lamps that are off: the accent, nearly out.
-const ACCENT_DARK: Rgb = [0x00, 0x5c, 0x3a];
-/// After Hours icon gradient stops (bottom emerald to mid green to peak lime).
-const VIS_LOW: Rgb = [0x00, 0xb8, 0x75];
-const VIS_MID: Rgb = [0x53, 0xdb, 0x6d];
-const VIS_HIGH: Rgb = [0xb9, 0xf0, 0x4e];
+#[derive(Clone, Copy)]
+struct SkinPalette {
+    window: Rgb,
+    panel: Rgb,
+    surface: Rgb,
+    surface_hover: Rgb,
+    surface_active: Rgb,
+    outline: Rgb,
+    text: Rgb,
+    secondary: Rgb,
+    dim: Rgb,
+    accent: Rgb,
+    on_accent: Rgb,
+    accent_dark: Rgb,
+    vis_low: Rgb,
+    vis_mid: Rgb,
+    vis_high: Rgb,
+    pledit_txt: &'static str,
+}
+
+// Volt Dark palette (src/theme.rs), so the miniplayer matches the app.
+const VOLT_DARK: SkinPalette = SkinPalette {
+    window: [0x0f, 0x1c, 0x06],
+    panel: [0x16, 0x26, 0x09],
+    surface: [0x20, 0x36, 0x0f],
+    surface_hover: [0x2b, 0x47, 0x15],
+    surface_active: [0x3c, 0x61, 0x1e],
+    outline: [0x32, 0x52, 0x19],
+    text: [0xf1, 0xf5, 0xe8],
+    secondary: [0xae, 0xb8, 0x9a],
+    dim: [0x92, 0x9c, 0x7e],
+    accent: [0x9e, 0xe8, 0x43],
+    on_accent: [0x11, 0x1c, 0x04],
+    accent_dark: [0x2c, 0x4a, 0x11],
+    vis_low: [0x14, 0xb8, 0x66],
+    vis_mid: [0x78, 0xdf, 0x4a],
+    vis_high: [0xd4, 0xf2, 0x3d],
+    pledit_txt: "[Text]\r\nNormal=#AEB89A\r\nCurrent=#9EE843\r\nNormalBG=#0F1C06\r\nSelectedBG=#3C611E\r\nFont=Inter\r\n",
+};
+
+// Volt Light palette (src/theme.rs) for day mode.
+const VOLT_LIGHT: SkinPalette = SkinPalette {
+    window: [0xe6, 0xf2, 0xd4],
+    panel: [0xee, 0xf7, 0xe0],
+    surface: [0xf6, 0xfb, 0xf0],
+    surface_hover: [0xdc, 0xec, 0xc4],
+    surface_active: [0xcc, 0xe2, 0xab],
+    outline: [0xa3, 0xc2, 0x78],
+    text: [0x11, 0x1c, 0x04],
+    secondary: [0x3b, 0x4f, 0x22],
+    dim: [0x52, 0x68, 0x35],
+    accent: [0x3d, 0x82, 0x0a],
+    on_accent: [0xff, 0xff, 0xff],
+    accent_dark: [0xc5, 0xdc, 0xa2],
+    vis_low: [0x0a, 0x82, 0x48],
+    vis_mid: [0x35, 0x87, 0x16],
+    vis_high: [0x5c, 0x7a, 0x06],
+    pledit_txt: "[Text]\r\nNormal=#3B4F22\r\nCurrent=#3D820A\r\nNormalBG=#E6F2D4\r\nSelectedBG=#CCE2AB\r\nFont=Inter\r\n",
+};
+
+thread_local! {
+    static ACTIVE: std::cell::Cell<SkinPalette> = const { std::cell::Cell::new(VOLT_DARK) };
+}
+
+fn pal() -> SkinPalette {
+    ACTIVE.with(|cell| cell.get())
+}
 
 /// The 5x6 bitmap font, drawn four pixels wide with a blank column after
 /// (M, V, and W take the fifth). Rows are separated by `/`; `#` is a pixel.
@@ -270,31 +319,31 @@ impl Canvas {
 /// The pair of lines Winamp ran either side of a window's title.
 fn title_lines(c: &mut Canvas, x0: i64, x1: i64, y: i64) {
     if x1 > x0 {
-        c.rect(x0, y, x1 - x0, 1, DIM);
-        c.rect(x0, y + 3, x1 - x0, 1, DIM);
+        c.rect(x0, y, x1 - x0, 1, pal().dim);
+        c.rect(x0, y + 3, x1 - x0, 1, pal().dim);
     }
 }
 
 /// A raised button with pixel art on it.
 fn button(canvas: &mut Canvas, area: Box, pressed: bool, rows: &str) {
     if pressed {
-        canvas.bevel(area, SURFACE_ACTIVE, WINDOW, SURFACE_HOVER);
-        canvas.glyph_centred(area, rows, ACCENT, 1);
+        canvas.bevel(area, pal().surface_active, pal().window, pal().surface_hover);
+        canvas.glyph_centred(area, rows, pal().accent, 1);
     } else {
-        canvas.bevel(area, SURFACE, SURFACE_HOVER, WINDOW);
-        canvas.glyph_centred(area, rows, SECONDARY, 0);
+        canvas.bevel(area, pal().surface, pal().surface_hover, pal().window);
+        canvas.glyph_centred(area, rows, pal().secondary, 0);
     }
 }
 
 /// A raised button with a word on it, lit when on.
 fn label_button(canvas: &mut Canvas, area: Box, pressed: bool, on: bool, label: &str) {
-    let color = if on { ACCENT } else { DIM };
+    let color = if on { pal().accent } else { pal().dim };
     let (x, y, width, height) = area;
     if pressed {
-        canvas.bevel(area, SURFACE_ACTIVE, WINDOW, SURFACE_HOVER);
+        canvas.bevel(area, pal().surface_active, pal().window, pal().surface_hover);
         canvas.text_centred((x + 1, y + 1, width, height), label, color);
     } else {
-        canvas.bevel(area, SURFACE, SURFACE_HOVER, WINDOW);
+        canvas.bevel(area, pal().surface, pal().surface_hover, pal().window);
         canvas.text_centred(area, label, color);
     }
 }
@@ -302,17 +351,17 @@ fn label_button(canvas: &mut Canvas, area: Box, pressed: bool, on: bool, label: 
 /// A sunken display area.
 fn display(canvas: &mut Canvas, area: Box) {
     let (x, y, width, height) = area;
-    canvas.rect(x, y, width, height, WINDOW);
-    canvas.frame(area, OUTLINE);
+    canvas.rect(x, y, width, height, pal().window);
+    canvas.frame(area, pal().outline);
 }
 
 /// A slider's grip: a raised block with two grooves.
 fn thumb(canvas: &mut Canvas, area: Box, pressed: bool) {
     let (x, y, width, height) = area;
     let (fill, light, dark, groove) = if pressed {
-        (ACCENT, ACCENT, ACCENT_DARK, ON_ACCENT)
+        (pal().accent, pal().accent, pal().accent_dark, pal().on_accent)
     } else {
-        (SURFACE_HOVER, SURFACE_ACTIVE, WINDOW, DIM)
+        (pal().surface_hover, pal().surface_active, pal().window, pal().dim)
     };
     canvas.bevel(area, fill, light, dark);
     canvas.rect(x + width / 2 - 2, y + 2, 1, height - 4, groove);
@@ -320,32 +369,32 @@ fn thumb(canvas: &mut Canvas, area: Box, pressed: bool) {
 }
 
 fn main_sheet() -> Canvas {
-    let mut c = Canvas::new(layout::WINDOW_WIDTH, layout::WINDOW_HEIGHT, PANEL);
-    c.frame((0, 0, 275, 116), OUTLINE);
+    let mut c = Canvas::new(layout::WINDOW_WIDTH, layout::WINDOW_HEIGHT, pal().panel);
+    c.frame((0, 0, 275, 116), pal().outline);
     // The display: time and visualiser on the left, the song and its
     // format on the right, with the sliders tucked under the right half.
     display(&mut c, (9, 21, 95, 46));
     display(&mut c, (106, 21, 165, 35));
-    c.text(128, 43, "KBPS", DIM);
-    c.text(168, 43, "KHZ", DIM);
+    c.text(128, 43, "KBPS", pal().dim);
+    c.text(168, 43, "KHZ", pal().dim);
     // The colon of the time display is part of the background.
-    c.rect(72, 29, 2, 2, ACCENT);
-    c.rect(72, 34, 2, 2, ACCENT);
+    c.rect(72, 29, 2, 2, pal().accent);
+    c.rect(72, 34, 2, 2, pal().accent);
     let about = layout::ABOUT;
     c.logo(
         i64::from(about.x + about.width / 2),
         i64::from(about.y + about.height / 2),
         6,
-        ACCENT,
-        ON_ACCENT,
+        pal().accent,
+        pal().on_accent,
     );
     c
 }
 
 fn title_bar(c: &mut Canvas, x: i64, y: i64, active: bool, shade: bool) {
-    c.rect(x, y, 275, 14, SURFACE);
-    c.frame((x, y, 275, 14), OUTLINE);
-    let color = if active { TEXT } else { DIM };
+    c.rect(x, y, 275, 14, pal().surface);
+    c.frame((x, y, 275, 14), pal().outline);
+    let color = if active { pal().text } else { pal().dim };
     if shade {
         c.text(x + 20, y + 4, "SPOTIFAST", color);
         // Shade mode's tiny transport lives in the bar itself.
@@ -358,7 +407,7 @@ fn title_bar(c: &mut Canvas, x: i64, y: i64, active: bool, shade: bool) {
             (215, 10, ".#./###/.../###/###"),
         ];
         for (gx, width, rows) in glyphs {
-            c.glyph_centred((x + gx, y + 2, width, 10), rows, SECONDARY, 0);
+            c.glyph_centred((x + gx, y + 2, width, 10), rows, pal().secondary, 0);
         }
         // The time sits in a sunken box, as it does on the display.
         display(c, (x + 124, y + 2, 36, 10));
@@ -373,7 +422,7 @@ fn title_bar(c: &mut Canvas, x: i64, y: i64, active: bool, shade: bool) {
 }
 
 fn titlebar_sheet() -> Canvas {
-    let mut c = Canvas::new(344, 87, PANEL);
+    let mut c = Canvas::new(344, 87, pal().panel);
     title_bar(&mut c, 27, 0, true, false);
     title_bar(&mut c, 27, 15, false, false);
     title_bar(&mut c, 27, 29, true, true);
@@ -383,9 +432,9 @@ fn titlebar_sheet() -> Canvas {
     title_bar(&mut c, 27, 72, false, false);
 
     for (x, y, pressed) in [(0, 0, false), (0, 9, true)] {
-        c.rect(x, y, 9, 9, SURFACE);
-        let disc = if pressed { ACCENT_DARK } else { ACCENT };
-        c.logo(x + 4, y + 4, 4, disc, ON_ACCENT);
+        c.rect(x, y, 9, 9, pal().surface);
+        let disc = if pressed { pal().accent_dark } else { pal().accent };
+        c.logo(x + 4, y + 4, 4, disc, pal().on_accent);
     }
     let small: [(i64, i64, &str); 8] = [
         (9, 0, MINIMIZE),
@@ -400,9 +449,9 @@ fn titlebar_sheet() -> Canvas {
     for (index, (x, y, rows)) in small.into_iter().enumerate() {
         let pressed = index % 2 == 1;
         let (fill, color) = if pressed {
-            (SURFACE_ACTIVE, ACCENT)
+            (pal().surface_active, pal().accent)
         } else {
-            (SURFACE, SECONDARY)
+            (pal().surface, pal().secondary)
         };
         c.rect(x, y, 9, 9, fill);
         c.glyph_centred((x, y, 9, 9), rows, color, 0);
@@ -410,14 +459,14 @@ fn titlebar_sheet() -> Canvas {
 
     // Shade mode's seek bar and its thumb, at rest, left, and right.
     display(&mut c, (0, 36, 17, 7));
-    c.rect(17, 36, 3, 7, SECONDARY);
-    c.rect(20, 36, 3, 7, ACCENT);
-    c.rect(23, 36, 3, 7, SECONDARY);
+    c.rect(17, 36, 3, 7, pal().secondary);
+    c.rect(20, 36, 3, 7, pal().accent);
+    c.rect(23, 36, 3, 7, pal().secondary);
 
     // The clutter bar: O A I D V down the left of the display.
     let letters: [(char, i64); 5] = [('O', 3), ('A', 11), ('I', 18), ('D', 25), ('V', 33)];
-    for (x, color) in [(304, DIM), (312, OUTLINE)] {
-        c.rect(x, 0, 8, 43, WINDOW);
+    for (x, color) in [(304, pal().dim), (312, pal().outline)] {
+        c.rect(x, 0, 8, 43, pal().window);
         for (letter, y) in letters {
             c.glyph_centred((x, y, 8, 7), art(letter), color, 0);
         }
@@ -430,14 +479,14 @@ fn titlebar_sheet() -> Canvas {
         (336, 77, 7),
     ];
     for ((letter, _), (x, y, height)) in letters.into_iter().zip(selected) {
-        c.rect(x, y, 8, height, WINDOW);
-        c.glyph_centred((x, y, 8, height), art(letter), ACCENT, 0);
+        c.rect(x, y, 8, height, pal().window);
+        c.glyph_centred((x, y, 8, height), art(letter), pal().accent, 0);
     }
     c
 }
 
 fn cbuttons_sheet() -> Canvas {
-    let mut c = Canvas::new(136, 36, PANEL);
+    let mut c = Canvas::new(136, 36, pal().panel);
     let buttons: [(i64, i64, i64, &str); 6] = [
         (0, 23, 18, PREVIOUS),
         (23, 23, 18, PLAY),
@@ -454,7 +503,7 @@ fn cbuttons_sheet() -> Canvas {
 }
 
 fn shufrep_sheet() -> Canvas {
-    let mut c = Canvas::new(92, 85, PANEL);
+    let mut c = Canvas::new(92, 85, pal().panel);
     let states = [(false, false), (true, false), (false, true), (true, true)];
     for (row, (pressed, on)) in states.into_iter().enumerate() {
         let y = 15 * row as i64;
@@ -471,9 +520,9 @@ fn shufrep_sheet() -> Canvas {
 }
 
 fn posbar_sheet() -> Canvas {
-    let mut c = Canvas::new(307, 10, PANEL);
+    let mut c = Canvas::new(307, 10, pal().panel);
     display(&mut c, (0, 0, 248, 10));
-    c.rect(2, 4, 244, 2, SURFACE_HOVER);
+    c.rect(2, 4, 244, 2, pal().surface_hover);
     thumb(&mut c, (248, 0, 29, 10), false);
     thumb(&mut c, (278, 0, 29, 10), true);
     c
@@ -481,15 +530,15 @@ fn posbar_sheet() -> Canvas {
 
 fn slider_track(c: &mut Canvas, x: i64, y: i64, width: i64) {
     display(c, (x, y, width, 13));
-    c.rect(x + 2, y + 5, width - 4, 3, SURFACE_HOVER);
+    c.rect(x + 2, y + 5, width - 4, 3, pal().surface_hover);
 }
 
 fn volume_sheet() -> Canvas {
-    let mut c = Canvas::new(68, 433, PANEL);
+    let mut c = Canvas::new(68, 433, pal().panel);
     for frame in 0..i64::from(sprites::SLIDER_FRAMES) {
         let y = 15 * frame;
         slider_track(&mut c, 0, y, 68);
-        c.rect(2, y + 5, 64 * frame / 27, 3, ACCENT);
+        c.rect(2, y + 5, 64 * frame / 27, 3, pal().accent);
     }
     thumb(&mut c, (15, 422, 14, 11), false);
     thumb(&mut c, (0, 422, 14, 11), true);
@@ -497,15 +546,15 @@ fn volume_sheet() -> Canvas {
 }
 
 fn balance_sheet() -> Canvas {
-    let mut c = Canvas::new(47, 433, PANEL);
+    let mut c = Canvas::new(47, 433, pal().panel);
     for frame in 0..i64::from(sprites::SLIDER_FRAMES) {
         let y = 15 * frame;
         slider_track(&mut c, 9, y, 38);
         let centre = 9 + 19;
         let half = 16 * frame / 27;
-        c.rect(centre - half, y + 5, 2 * half + 1, 3, ACCENT);
+        c.rect(centre - half, y + 5, 2 * half + 1, 3, pal().accent);
         if frame == 0 {
-            c.rect(centre, y + 4, 1, 5, DIM);
+            c.rect(centre, y + 4, 1, 5, pal().dim);
         }
     }
     thumb(&mut c, (15, 422, 14, 11), false);
@@ -514,8 +563,8 @@ fn balance_sheet() -> Canvas {
 }
 
 fn monoster_sheet() -> Canvas {
-    let mut c = Canvas::new(56, 24, WINDOW);
-    for (y, color) in [(0, ACCENT), (12, ACCENT_DARK)] {
+    let mut c = Canvas::new(56, 24, pal().window);
+    for (y, color) in [(0, pal().accent), (12, pal().accent_dark)] {
         c.text_centred((0, y, 29, 12), "STEREO", color);
         c.text_centred((29, y, 27, 12), "MONO", color);
     }
@@ -523,16 +572,16 @@ fn monoster_sheet() -> Canvas {
 }
 
 fn playpaus_sheet() -> Canvas {
-    let mut c = Canvas::new(42, 9, WINDOW);
+    let mut c = Canvas::new(42, 9, pal().window);
     c.glyph(
         1,
         1,
         "#...../##..../###.../####../###.../##..../#.....",
-        ACCENT,
+        pal().accent,
     );
-    c.glyph(10, 1, "##.##/##.##/##.##/##.##/##.##/##.##/##.##", ACCENT);
-    c.rect(19, 1, 7, 7, ACCENT);
-    c.rect(39, 3, 3, 3, ACCENT);
+    c.glyph(10, 1, "##.##/##.##/##.##/##.##/##.##/##.##/##.##", pal().accent);
+    c.rect(19, 1, 7, 7, pal().accent);
+    c.rect(39, 3, 3, 3, pal().accent);
     c
 }
 
@@ -550,7 +599,7 @@ fn led_digit(c: &mut Canvas, x: i64, y: i64, segments: u8) {
     ];
     for (bit, (bx, by, width, height)) in bars.into_iter().enumerate() {
         if segments & (1 << bit) != 0 {
-            c.rect(x + bx, y + by, width, height, ACCENT);
+            c.rect(x + bx, y + by, width, height, pal().accent);
         }
     }
 }
@@ -569,7 +618,7 @@ const DIGIT_SEGMENTS: [u8; 10] = [
 ];
 
 fn numbers_sheet(extended: bool) -> Canvas {
-    let mut c = Canvas::new(if extended { 108 } else { 99 }, 13, WINDOW);
+    let mut c = Canvas::new(if extended { 108 } else { 99 }, 13, pal().window);
     for (digit, segments) in DIGIT_SEGMENTS.into_iter().enumerate() {
         led_digit(&mut c, 9 * digit as i64, 0, segments);
     }
@@ -580,20 +629,20 @@ fn numbers_sheet(extended: bool) -> Canvas {
 }
 
 fn text_sheet() -> Canvas {
-    let mut c = Canvas::new(155, 18, WINDOW);
+    let mut c = Canvas::new(155, 18, pal().window);
     for (character, rows) in FONT {
         let (row, column) = font::cell(*character);
-        c.glyph(i64::from(5 * column), i64::from(6 * row), rows, SECONDARY);
+        c.glyph(i64::from(5 * column), i64::from(6 * row), rows, pal().secondary);
     }
     c
 }
 
 fn pledit_sheet() -> Canvas {
-    let mut c = Canvas::new(280, 186, PANEL);
+    let mut c = Canvas::new(280, 186, pal().panel);
     // The title row, active above inactive: corner, title, tile, corner.
-    for (y, color) in [(0, TEXT), (21, DIM)] {
-        c.rect(0, y, 178, 20, SURFACE);
-        c.frame((0, y, 178, 20), OUTLINE);
+    for (y, color) in [(0, pal().text), (21, pal().dim)] {
+        c.rect(0, y, 178, 20, pal().surface);
+        c.frame((0, y, 178, 20), pal().outline);
         c.text_centred((26, y, 100, 20), "PLAYLIST", color);
         let width = 5 * 8 - 1;
         let start = 26 + (100 - width) / 2;
@@ -603,19 +652,19 @@ fn pledit_sheet() -> Canvas {
         title_lines(&mut c, 26, start - 8, y + 8);
         title_lines(&mut c, start + width + 8, 126, y + 8);
         title_lines(&mut c, 127, 152, y + 8);
-        c.glyph_centred((156, y + 3, 9, 9), SHADE, SECONDARY, 0);
-        c.glyph_centred((166, y + 3, 9, 9), CLOSE, SECONDARY, 0);
+        c.glyph_centred((156, y + 3, 9, 9), SHADE, pal().secondary, 0);
+        c.glyph_centred((166, y + 3, 9, 9), CLOSE, pal().secondary, 0);
     }
     // The sides: a plain left edge and a right edge with the scroll track.
-    c.rect(0, 42, 1, 29, OUTLINE);
-    c.rect(50, 42, 1, 29, OUTLINE);
-    c.rect(36, 42, 8, 29, WINDOW);
-    c.rect(35, 42, 1, 29, OUTLINE);
-    c.rect(44, 42, 1, 29, OUTLINE);
+    c.rect(0, 42, 1, 29, pal().outline);
+    c.rect(50, 42, 1, 29, pal().outline);
+    c.rect(36, 42, 8, 29, pal().window);
+    c.rect(35, 42, 1, 29, pal().outline);
+    c.rect(44, 42, 1, 29, pal().outline);
     // Pressed title buttons and the scroll handles.
     for (x, rows) in [(52, CLOSE), (62, SHADE), (150, UNSHADE)] {
-        c.rect(x, 42, 9, 9, SURFACE_ACTIVE);
-        c.glyph_centred((x, 42, 9, 9), rows, ACCENT, 0);
+        c.rect(x, 42, 9, 9, pal().surface_active);
+        c.glyph_centred((x, 42, 9, 9), rows, pal().accent, 0);
     }
     thumb(&mut c, (52, 53, 8, 18), false);
     thumb(&mut c, (61, 53, 8, 18), true);
@@ -623,36 +672,36 @@ fn pledit_sheet() -> Canvas {
     // A sunken strip runs along it for the song and its time; the
     // buttons sit on the plain bar at the right.
     for (x, y, width) in [(72, 42, 25), (72, 57, 25), (99, 57, 50), (99, 42, 50)] {
-        c.rect(x, y, width, 14, SURFACE);
-        c.rect(x, y, width, 1, OUTLINE);
-        c.rect(x, y + 13, width, 1, OUTLINE);
+        c.rect(x, y, width, 14, pal().surface);
+        c.rect(x, y, width, 1, pal().outline);
+        c.rect(x, y + 13, width, 1, pal().outline);
     }
-    c.rect(72, 42, 1, 14, OUTLINE);
-    c.rect(148, 42, 1, 29, OUTLINE);
+    c.rect(72, 42, 1, 14, pal().outline);
+    c.rect(148, 42, 1, 29, pal().outline);
     // The strip is one sunken box across the whole bar: the left end
     // starts it three pixels in with its own edge, the tile carries it
     // straight across with no edges of its own, and the right end closes
     // it short of the buttons.
-    c.rect(75, 44, 22, 10, WINDOW);
-    c.rect(75, 44, 22, 1, OUTLINE);
-    c.rect(75, 53, 22, 1, OUTLINE);
-    c.rect(75, 44, 1, 10, OUTLINE);
-    c.rect(72, 59, 25, 10, WINDOW);
-    c.rect(72, 59, 25, 1, OUTLINE);
-    c.rect(72, 68, 25, 1, OUTLINE);
+    c.rect(75, 44, 22, 10, pal().window);
+    c.rect(75, 44, 22, 1, pal().outline);
+    c.rect(75, 53, 22, 1, pal().outline);
+    c.rect(75, 44, 1, 10, pal().outline);
+    c.rect(72, 59, 25, 10, pal().window);
+    c.rect(72, 59, 25, 1, pal().outline);
+    c.rect(72, 68, 25, 1, pal().outline);
     for y in [42, 57] {
-        c.rect(99, y + 2, 27, 10, WINDOW);
-        c.rect(99, y + 2, 27, 1, OUTLINE);
-        c.rect(99, y + 11, 27, 1, OUTLINE);
-        c.rect(125, y + 2, 1, 10, OUTLINE);
+        c.rect(99, y + 2, 27, 10, pal().window);
+        c.rect(99, y + 2, 27, 1, pal().outline);
+        c.rect(99, y + 11, 27, 1, pal().outline);
+        c.rect(125, y + 2, 1, 10, pal().outline);
     }
-    for (y, color) in [(42, SECONDARY), (57, DIM)] {
+    for (y, color) in [(42, pal().secondary), (57, pal().dim)] {
         c.glyph_centred((126, y + 3, 9, 9), UNSHADE, color, 0);
         c.glyph_centred((137, y + 3, 9, 9), CLOSE, color, 0);
     }
     // The bottom: both corners, the tile between them, the visualiser's
     // well, and a grip in the corner for resizing.
-    c.frame((0, 72, 276, 38), OUTLINE);
+    c.frame((0, 72, 276, 38), pal().outline);
     // The left half's menus, painted and quiet: Spotifast has no files
     // to add, but a bottom without them looks unfinished.
     for (x, label) in [(14, "ADD"), (43, "REM"), (72, "SEL"), (101, "MISC")] {
@@ -671,21 +720,21 @@ fn pledit_sheet() -> Canvas {
         ".#./###/.../###/###",
     ];
     for (index, rows) in mini.into_iter().enumerate() {
-        c.glyph_centred((129 + 10 * index as i64, 94, 10, 10), rows, SECONDARY, 0);
+        c.glyph_centred((129 + 10 * index as i64, 94, 10, 10), rows, pal().secondary, 0);
     }
     display(&mut c, (189, 93, 27, 12));
     label_button(&mut c, (232, 80, 22, 18), false, false, "");
-    c.text(233, 83, "LIST", DIM);
-    c.text(233, 90, "OPTS", DIM);
+    c.text(233, 83, "LIST", pal().dim);
+    c.text(233, 90, "OPTS", pal().dim);
     for dy in 0..9 {
         for dx in 0..9 {
             if dx + dy >= 8 && (dx + dy) % 3 == 2 {
-                c.set(265 + dx, 99 + dy, DIM);
+                c.set(265 + dx, 99 + dy, pal().dim);
             }
         }
     }
-    c.rect(179, 0, 25, 1, OUTLINE);
-    c.rect(179, 37, 25, 1, OUTLINE);
+    c.rect(179, 0, 25, 1, pal().outline);
+    c.rect(179, 37, 25, 1, pal().outline);
     display(&mut c, (205, 0, 75, 38));
     c
 }
@@ -694,23 +743,23 @@ fn pledit_sheet() -> Canvas {
 /// thumbs, the buttons in their states, the graph and the colour the
 /// curve takes at each of its rows, and the preamp's line.
 fn eqmain_sheet() -> Canvas {
-    let mut c = Canvas::new(275, 315, PANEL);
-    c.frame((0, 0, 275, 116), OUTLINE);
-    c.text(43, 37, "+12 DB", DIM);
-    c.text(48, 65, "+0 DB", DIM);
-    c.text(43, 96, "-12 DB", DIM);
-    c.text(9, 104, "PREAMP", DIM);
+    let mut c = Canvas::new(275, 315, pal().panel);
+    c.frame((0, 0, 275, 116), pal().outline);
+    c.text(43, 37, "+12 DB", pal().dim);
+    c.text(48, 65, "+0 DB", pal().dim);
+    c.text(43, 96, "-12 DB", pal().dim);
+    c.text(9, 104, "PREAMP", pal().dim);
     let labels = [
         "60", "170", "310", "600", "1K", "3K", "6K", "12K", "14K", "16K",
     ];
     for (band, label) in labels.iter().enumerate() {
         let centre = 78 + 18 * band as i64 + 7;
         let width = 5 * label.len() as i64 - 1;
-        c.text(centre - width / 2, 104, label, DIM);
+        c.text(centre - width / 2, 104, label, pal().dim);
     }
-    for (y, color, button) in [(134, TEXT, SECONDARY), (149, DIM, DIM)] {
-        c.rect(0, y, 275, 14, SURFACE);
-        c.frame((0, y, 275, 14), OUTLINE);
+    for (y, color, button) in [(134, pal().text, pal().secondary), (149, pal().dim, pal().dim)] {
+        c.rect(0, y, 275, 14, pal().surface);
+        c.frame((0, y, 275, 14), pal().outline);
         c.text_centred((0, y + 1, 275, 12), "EQUALIZER", color);
         let width = 5 * 9 - 1;
         let start = (275 - width) / 2;
@@ -719,10 +768,10 @@ fn eqmain_sheet() -> Canvas {
         // The shade button rests in the bar itself; the X is a sprite.
         c.glyph_centred((254, y + 3, 9, 9), SHADE, button, 0);
     }
-    c.rect(0, 116, 9, 9, SURFACE);
-    c.glyph_centred((0, 116, 9, 9), CLOSE, SECONDARY, 0);
-    c.rect(0, 125, 9, 9, SURFACE_ACTIVE);
-    c.glyph_centred((0, 125, 9, 9), CLOSE, ACCENT, 0);
+    c.rect(0, 116, 9, 9, pal().surface);
+    c.glyph_centred((0, 116, 9, 9), CLOSE, pal().secondary, 0);
+    c.rect(0, 125, 9, 9, pal().surface_active);
+    c.glyph_centred((0, 125, 9, 9), CLOSE, pal().accent, 0);
     // ON and AUTO: off, on, off pressed, on pressed, left to right.
     for (x, pressed, on) in [
         (10, false, false),
@@ -738,12 +787,12 @@ fn eqmain_sheet() -> Canvas {
         let x = 13 + (frame % 14) * 15;
         let y = 164 + (frame / 14) * 65;
         display(&mut c, (x, y, 14, 63));
-        c.rect(x + 5, y + 31, 4, 1, DIM);
+        c.rect(x + 5, y + 31, 4, 1, pal().dim);
         let level = ((27 - frame) * 62 + 13) / 27;
         if level < 31 {
-            c.rect(x + 5, y + level, 4, 31 - level + 1, ACCENT);
+            c.rect(x + 5, y + level, 4, 31 - level + 1, pal().accent);
         } else if level > 31 {
-            c.rect(x + 5, y + 31, 4, level - 31 + 1, ACCENT_DARK);
+            c.rect(x + 5, y + 31, 4, level - 31 + 1, pal().accent_dark);
         }
     }
     thumb(&mut c, (0, 164, 11, 11), false);
@@ -751,17 +800,17 @@ fn eqmain_sheet() -> Canvas {
     label_button(&mut c, (224, 164, 44, 12), false, false, "PRESETS");
     label_button(&mut c, (224, 176, 44, 12), true, true, "PRESETS");
     display(&mut c, (0, 294, 113, 19));
-    c.rect(1, 303, 111, 1, OUTLINE);
+    c.rect(1, 303, 111, 1, pal().outline);
     for row in 0..19i64 {
         let t = row as f32 / 18.0;
         let mix = |channel: usize| {
-            let from = f32::from(ACCENT[channel]);
-            let to = f32::from(ACCENT_DARK[channel]);
+            let from = f32::from(pal().accent[channel]);
+            let to = f32::from(pal().accent_dark[channel]);
             (from + (to - from) * t).round() as u8
         };
         c.set(115, 294 + row, [mix(0), mix(1), mix(2)]);
     }
-    c.rect(0, 314, 113, 1, DIM);
+    c.rect(0, 314, 113, 1, pal().dim);
     c
 }
 
@@ -769,17 +818,17 @@ fn eqmain_sheet() -> Canvas {
 /// inactive with sunken strips for the volume and balance, the three looks
 /// of each mini slider's thumb, and the shade, unshade, and close buttons.
 fn eq_ex_sheet() -> Canvas {
-    let mut c = Canvas::new(275, 56, PANEL);
-    for (y, color, button) in [(0, TEXT, SECONDARY), (15, DIM, DIM)] {
-        c.rect(0, y, 275, 14, SURFACE);
-        c.frame((0, y, 275, 14), OUTLINE);
+    let mut c = Canvas::new(275, 56, pal().panel);
+    for (y, color, button) in [(0, pal().text, pal().secondary), (15, pal().dim, pal().dim)] {
+        c.rect(0, y, 275, 14, pal().surface);
+        c.frame((0, y, 275, 14), pal().outline);
         c.text(8, y + 4, "EQUALIZER", color);
         for (x, width) in [(61, 97), (164, 43)] {
             display(&mut c, (x, y + 3, width, 9));
-            c.rect(x + 2, y + 7, width - 4, 1, SURFACE_HOVER);
+            c.rect(x + 2, y + 7, width - 4, 1, pal().surface_hover);
         }
-        c.text(212, y + 4, "VOL", DIM);
-        c.text(231, y + 4, "BAL", DIM);
+        c.text(212, y + 4, "VOL", pal().dim);
+        c.text(231, y + 4, "BAL", pal().dim);
         c.glyph_centred((254, y + 3, 9, 9), UNSHADE, button, 0);
     }
     // Six thumbs, three pixels wide: low, middle, high for the volume,
@@ -788,11 +837,11 @@ fn eq_ex_sheet() -> Canvas {
     for (index, x) in [1, 4, 7, 11, 14, 17].into_iter().enumerate() {
         let lit = matches!(index, 2 | 3 | 5);
         let (fill, light) = if lit {
-            (ACCENT_DARK, ACCENT)
+            (pal().accent_dark, pal().accent)
         } else {
-            (SURFACE_HOVER, SURFACE_ACTIVE)
+            (pal().surface_hover, pal().surface_active)
         };
-        c.bevel((x, 30, 3, 7), fill, light, WINDOW);
+        c.bevel((x, 30, 3, 7), fill, light, pal().window);
     }
     for (x, y, rows, pressed) in [
         (1, 38, SHADE, true),
@@ -801,9 +850,9 @@ fn eq_ex_sheet() -> Canvas {
         (11, 47, CLOSE, true),
     ] {
         let (fill, color) = if pressed {
-            (SURFACE_ACTIVE, ACCENT)
+            (pal().surface_active, pal().accent)
         } else {
-            (SURFACE, SECONDARY)
+            (pal().surface, pal().secondary)
         };
         c.rect(x, y, 9, 9, fill);
         c.glyph_centred((x, y, 9, 9), rows, color, 0);
@@ -817,13 +866,13 @@ fn gen_sheet() -> Canvas {
     const DIVIDER: Rgb = [0x00, 0xc6, 0xff];
     let mut c = Canvas::new(194, 109, DIVIDER);
     for (row, active) in [(0, true), (21, false)] {
-        let title = if active { TEXT } else { DIM };
+        let title = if active { pal().text } else { pal().dim };
         for tile in 0..6 {
             let x = 26 * tile;
-            c.rect(x, row, 25, 20, PANEL);
-            c.rect(x, row, 25, 14, SURFACE);
-            c.rect(x, row, 25, 1, OUTLINE);
-            c.rect(x, row + 13, 25, 1, OUTLINE);
+            c.rect(x, row, 25, 20, pal().panel);
+            c.rect(x, row, 25, 14, pal().surface);
+            c.rect(x, row, 25, 1, pal().outline);
+            c.rect(x, row + 13, 25, 1, pal().outline);
             // Grooves on the fill, none under the title.
             match tile {
                 2 => {}
@@ -831,10 +880,10 @@ fn gen_sheet() -> Canvas {
                 _ => title_lines(&mut c, x, x + 25, row + 5),
             }
         }
-        c.rect(0, row, 1, 20, OUTLINE);
+        c.rect(0, row, 1, 20, pal().outline);
         let right = 130;
-        c.rect(right + 24, row, 1, 20, OUTLINE);
-        c.rect(right + 12, row + 3, 11, 9, SURFACE);
+        c.rect(right + 24, row, 1, 20, pal().outline);
+        c.rect(right + 12, row + 3, 11, 9, pal().surface);
         c.glyph_centred((right + 14, row + 3, 9, 9), CLOSE, title, 0);
     }
     // The ends of the bottom, the sides, and their feet.
@@ -847,28 +896,28 @@ fn gen_sheet() -> Canvas {
         (158, 42, 11, 24),
         (170, 42, 8, 24),
     ] {
-        c.rect(x, y, width, height, PANEL);
+        c.rect(x, y, width, height, pal().panel);
     }
     for (x, y, width) in [(0, 55, 125), (0, 70, 125), (127, 85, 25)] {
-        c.rect(x, y, width, 1, OUTLINE);
+        c.rect(x, y, width, 1, pal().outline);
     }
     for (x, y, height) in [(0, 42, 14), (124, 57, 14), (127, 42, 29), (146, 42, 29)] {
-        c.rect(x, y, 1, height, OUTLINE);
+        c.rect(x, y, 1, height, pal().outline);
     }
     for (x, height) in [(158, 24), (177, 24)] {
-        c.rect(x, 42, 1, height, OUTLINE);
+        c.rect(x, 42, 1, height, pal().outline);
     }
-    c.rect(148, 42, 9, 9, SURFACE_ACTIVE);
-    c.glyph_centred((148, 42, 9, 9), CLOSE, TEXT, 0);
+    c.rect(148, 42, 9, 9, pal().surface_active);
+    c.glyph_centred((148, 42, 9, 9), CLOSE, pal().text, 0);
     // The corner that resizes.
     for step in 0..3 {
-        c.rect(106 + 4 * step, 67 - 3 * step, 3 * (3 - step) + 1, 1, DIM);
+        c.rect(106 + 4 * step, 67 - 3 * step, 3 * (3 - step) + 1, 1, pal().dim);
     }
     // The letters, each on a cell of its own, focused then not.
-    for (y, color) in [(88, TEXT), (96, DIM)] {
+    for (y, color) in [(88, pal().text), (96, pal().dim)] {
         for (index, letter) in ('A'..='Z').enumerate() {
             let x = 1 + 7 * index as i64;
-            c.rect(x, y, 6, 7, SURFACE);
+            c.rect(x, y, 6, 7, pal().surface);
             c.glyph(x + 1, y + 1, art(letter), color);
         }
     }
@@ -877,17 +926,17 @@ fn gen_sheet() -> Canvas {
 
 /// The generic windows' colours, in the top row where Winamp reads them.
 fn genex_sheet() -> Canvas {
-    let mut c = Canvas::new(130, 75, PANEL);
+    let mut c = Canvas::new(130, 75, pal().panel);
     for (index, color) in [
-        WINDOW,  // item background
-        TEXT,    // item foreground
-        WINDOW,  // window background
-        TEXT,    // button text
-        TEXT,    // window text
-        OUTLINE, // dividers
-        ACCENT,  // selection
-        SURFACE, // list header background
-        TEXT,    // list header text
+        pal().window,  // item background
+        pal().text,    // item foreground
+        pal().window,  // window background
+        pal().text,    // button text
+        pal().text,    // window text
+        pal().outline, // dividers
+        pal().accent,  // selection
+        pal().surface, // list header background
+        pal().text,    // list header text
     ]
     .into_iter()
     .enumerate()
@@ -897,18 +946,17 @@ fn genex_sheet() -> Canvas {
     c
 }
 
-const PLEDIT_TXT: &str = "[Text]\r\nNormal=#9CB8AA\r\nCurrent=#53DB6D\r\nNormalBG=#051C14\r\nSelectedBG=#1E5E46\r\nFont=Inter\r\n";
 
 /// Background, grid, sixteen spectrum bands from the top down, the
 /// oscilloscope's five shades, and the peak marks.
 fn viscolor_txt() -> String {
     let line = |color: Rgb, note: &str| format!("{},{},{} // {note}", color[0], color[1], color[2]);
-    let mut lines = vec![line(WINDOW, "background"), line(OUTLINE, "grid")];
+    let mut lines = vec![line(pal().window, "background"), line(pal().outline, "grid")];
     for band in 0..16u8 {
         let (from, to, t) = if band <= 7 {
-            (VIS_HIGH, VIS_MID, f32::from(band) / 7.0)
+            (pal().vis_high, pal().vis_mid, f32::from(band) / 7.0)
         } else {
-            (VIS_MID, VIS_LOW, f32::from(band - 7) / 8.0)
+            (pal().vis_mid, pal().vis_low, f32::from(band - 7) / 8.0)
         };
         let mix = |channel: usize| {
             let a = f32::from(from[channel]);
@@ -917,10 +965,10 @@ fn viscolor_txt() -> String {
         };
         lines.push(line([mix(0), mix(1), mix(2)], &format!("band {band}")));
     }
-    for shade in [VIS_HIGH, VIS_MID, VIS_MID, VIS_LOW, VIS_LOW] {
+    for shade in [pal().vis_high, pal().vis_mid, pal().vis_mid, pal().vis_low, pal().vis_low] {
         lines.push(line(shade, "oscilloscope"));
     }
-    lines.push(line(TEXT, "peaks"));
+    lines.push(line(pal().text, "peaks"));
     lines.join("\r\n") + "\r\n"
 }
 
@@ -1012,8 +1060,8 @@ fn preview(skin: &Skin) -> image::RgbaImage {
     image
 }
 
-fn main() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/skins/spotifast.wsz");
+fn build_archive(palette: SkinPalette) -> Vec<u8> {
+    ACTIVE.with(|cell| cell.set(palette));
     let sheets: [(Sheet, Canvas); 17] = [
         (Sheet::Main, main_sheet()),
         (Sheet::CButtons, cbuttons_sheet()),
@@ -1037,19 +1085,29 @@ fn main() {
         .iter()
         .map(|(sheet, canvas)| (format!("{}.bmp", sheet.file_stem()), canvas.bmp()))
         .collect();
-    files.push(("pledit.txt".to_string(), PLEDIT_TXT.as_bytes().to_vec()));
+    files.push(("pledit.txt".to_string(), pal().pledit_txt.as_bytes().to_vec()));
     files.push(("viscolor.txt".to_string(), viscolor_txt().into_bytes()));
     let entries: Vec<(&str, &[u8], bool)> = files
         .iter()
         .map(|(name, bytes)| (name.as_str(), bytes.as_slice(), true))
         .collect();
-    let archive = zip::write(&entries);
-    std::fs::write(&path, &archive).expect("the skin can be written");
+    zip::write(&entries)
+}
+
+fn main() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/skins");
+    let archive = build_archive(VOLT_DARK);
+    let dark_path = dir.join("spotifast.wsz");
+    std::fs::write(&dark_path, &archive).expect("the dark skin can be written");
+    println!("wrote {} bytes to {}", archive.len(), dark_path.display());
+
+    let light_archive = build_archive(VOLT_LIGHT);
+    let light_path = dir.join("spotifast-light.wsz");
+    std::fs::write(&light_path, &light_archive).expect("the light skin can be written");
     println!(
-        "wrote {} files ({} bytes) to {}",
-        entries.len(),
-        archive.len(),
-        path.display()
+        "wrote {} bytes to {}",
+        light_archive.len(),
+        light_path.display()
     );
 
     let mut args = std::env::args().skip(1);

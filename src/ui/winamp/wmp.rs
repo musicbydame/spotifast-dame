@@ -23,7 +23,7 @@ use crate::skin::wmp::runtime::{Input, Modifiers, Runtime};
 use crate::vis;
 use egui::layers::{PaintList, ShapeIdx};
 
-use super::{menu, options_menu, unit};
+use super::{menu, options_menu, palette_menu, unit};
 
 /// A skin's window was asked to be this size last; a request a compositor
 /// turned down is repeated at most once a second.
@@ -151,14 +151,31 @@ fn draw_view(app: &mut App, runtime: &mut Runtime, ui: &mut Ui, key: u32, primar
     let background = ui.interact(window, Id::unique(("wmp-window", key)), Sense::click());
     let menu_scale = base_unit.max(2.0);
     let skin = app.winamp.skin.clone();
-    menu(
-        egui::Popup::context_menu(&background),
-        &skin,
-        menu_scale,
-        |ui| {
-            options_menu(app, ui, menu_scale);
-        },
-    );
+    let shipped = app
+        .winamp
+        .worn
+        .as_deref()
+        .is_some_and(|name| crate::skin::SHIPPED.contains(&name));
+    if shipped {
+        let palette = app.palette;
+        palette_menu(
+            egui::Popup::context_menu(&background),
+            &palette,
+            menu_scale,
+            |ui| {
+                options_menu(app, ui, menu_scale);
+            },
+        );
+    } else {
+        menu(
+            egui::Popup::context_menu(&background),
+            &skin,
+            menu_scale,
+            |ui| {
+                options_menu(app, ui, menu_scale);
+            },
+        );
+    }
     if !egui::Popup::is_any_open(&ctx) {
         read_input(app, &ctx, key, origin, unit);
     }
@@ -333,7 +350,7 @@ fn take_rect(ctx: &egui::Context, id: Id) -> Option<Rect> {
 
 /// Where the theme dropdown was last frame, in this window.
 fn theme_box_id(ctx: &egui::Context) -> Id {
-    Id::new(("wmp-theme-box", ctx.viewport_id()))
+    Id::unique(("wmp-theme-box", ctx.viewport_id()))
 }
 
 fn take_theme_box(ctx: &egui::Context) -> Option<Rect> {
@@ -351,7 +368,7 @@ fn theme_corner(app: &mut App, ctx: &egui::Context, window: Rect) {
         return;
     }
     let title = gettext(app.locale, "Theme");
-    let shown = egui::Area::new(Id::new("wmp-theme"))
+    let shown = egui::Area::new(Id::unique("wmp-theme"))
         .order(egui::Order::Foreground)
         .pivot(Align2::LEFT_BOTTOM)
         .fixed_pos(window.left_bottom() + vec2(INSET, -INSET))
