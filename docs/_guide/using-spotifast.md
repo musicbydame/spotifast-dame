@@ -694,6 +694,21 @@ resume playback directly from the notch.
 To turn on the notch overlay, check **MacBook notch widget** in
 Settings under **Playback on this computer**.
 
+## Desktop widget
+
+On macOS, Spotifast can keep a small player on the desktop, behind your other
+windows and on every Space. It shows the artwork, title, artist and progress,
+with previous, play/pause and next. While music plays on this computer, a live
+spectrum moves in the theme's colours. Music on another device shows no
+spectrum, since its sound never reaches this computer.
+
+Drag the widget by its background to move it. Click the progress bar to seek,
+or the artwork to open Spotifast. It stays while the main window is closed to
+the menu bar, and goes when Spotifast quits.
+
+To turn it on, check **Desktop widget** in Settings under **Playback on this
+computer**.
+
 ## Where the music is playing from
 
 Above the current song, the queue panel says what it is playing from: the

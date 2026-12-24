@@ -905,6 +905,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         )
         .when(!cfg!(target_os = "macos")),
         RowText::new(start_with_computer.clone(), start_detail).when(start_available),
+        RowText::new(
+            gettext(locale, "Desktop widget"),
+            gettext(
+                locale,
+                "Keep a small player with a live spectrum on the desktop, behind your windows.",
+            ),
+        )
+        .when(cfg!(target_os = "macos")),
     ];
     for index in [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 12] {
         playback_rows[index].available &= built_in;
@@ -1131,6 +1139,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     &palette,
                     &gettext(locale, "MacBook notch widget"),
                     &mut app.settings.mac_notch_widget,
+                )
+                .changed()
+                {
+                    changed = true;
+                }
+            });
+            #[cfg(target_os = "macos")]
+            filtered_row(ui, &palette, &needle, &playback, &playback_rows[16], |ui| {
+                if widgets::switch(
+                    ui,
+                    &palette,
+                    &gettext(locale, "Desktop widget"),
+                    &mut app.settings.mac_desktop_widget,
                 )
                 .changed()
                 {

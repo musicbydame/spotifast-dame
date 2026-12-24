@@ -371,6 +371,8 @@ pub struct Settings {
     pub tray_icon: TrayIcon,
     /// Show the interactive Now Playing widget when hovering over the MacBook notch.
     pub mac_notch_widget: bool,
+    /// macOS: keep a small player with a live spectrum on the desktop.
+    pub mac_desktop_widget: bool,
     /// macOS: keep Spotifast in the Dock and Cmd-Tab. Off makes it a
     /// menu-bar app, whose menu-bar icon is the way back (#837).
     pub mac_show_in_dock: bool,
@@ -553,6 +555,7 @@ impl Default for Settings {
             keep_playing_in_background: true,
             tray_icon: TrayIcon::Colour,
             mac_notch_widget: false,
+            mac_desktop_widget: false,
             mac_show_in_dock: true,
             check_for_updates: true,
             update_automatically: true,
@@ -1174,6 +1177,16 @@ mod tests {
         let encoded = serde_json::to_string(&enabled).unwrap();
         let decoded: Settings = serde_json::from_str(&encoded).unwrap();
         assert!(decoded.mac_notch_widget);
+    }
+
+    #[test]
+    fn mac_desktop_widget_is_off_until_chosen_and_round_trips() {
+        let empty: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!empty.mac_desktop_widget);
+        let enabled: Settings = serde_json::from_str(r#"{"mac_desktop_widget": true}"#).unwrap();
+        let encoded = serde_json::to_string(&enabled).unwrap();
+        let decoded: Settings = serde_json::from_str(&encoded).unwrap();
+        assert!(decoded.mac_desktop_widget);
     }
 
     #[test]

@@ -17564,6 +17564,7 @@ impl App {
             }
         });
         crate::notch::sync_state(enabled, is_background, track_info.as_ref());
+        self.sync_desktop_widget(track_info);
         // Only schedule a fast repaint while the card is actively expanded or
         // animating. Hover and state-change callbacks already call notch::wake()
         // which triggers a repaint via the waker, so idle frames are not needed.
@@ -17571,6 +17572,24 @@ impl App {
         if enabled && active {
             _ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
+    }
+
+    /// Hands the desktop widget what it shows. It draws its spectrum on a
+    /// timer of its own, so it asks for no frames of this window.
+    #[cfg(target_os = "macos")]
+    fn sync_desktop_widget(&self, track: Option<crate::notch::NotchTrackInfo>) {
+        crate::mac_widget::sync_state(self.settings.mac_desktop_widget.then(|| {
+            crate::mac_widget::WidgetState {
+                sounding: self.visualizer_sounding(self.now_playing().as_ref()),
+                track,
+                lag: self.visualizer_lag(),
+                // It has a window of its own, as MilkDrop does.
+                fps: crate::power::milkdrop_fps(self.power.conditions(), 30),
+                tap: self.winamp.tap.clone(),
+                palette: self.palette,
+                colours: crate::ui::player_bar::visualizer_colours(self, self.palette.dark),
+            }
+        }));
     }
 
     /// Keeps the current track in the window and taskbar title (#94).

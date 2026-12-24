@@ -51,6 +51,22 @@ unsafe extern "C" {
     );
 }
 
+/// Runs `work` on the main thread after `delay`, whatever the run loop is
+/// doing then (a window drag included).
+pub(crate) fn after_on_main(
+    delay: std::time::Duration,
+    work: extern "C" fn(*mut std::ffi::c_void),
+) {
+    unsafe {
+        dispatch_after_f(
+            dispatch_time(0, delay.as_nanos() as i64),
+            &_dispatch_main_q as *const _ as *const u8,
+            std::ptr::null_mut(),
+            work,
+        );
+    }
+}
+
 fn apply_pending_artwork_locked(ctrl: &mut NotchController, mtm: MainThreadMarker) {
     if let Ok(mut pending) = PENDING_ART.lock()
         && let Some((path, bytes)) = pending.take()
@@ -142,7 +158,7 @@ extern "C" fn on_hover_timer_fired(context: *mut std::ffi::c_void) {
     }));
 }
 
-fn inter_font(size: f64, bold: bool) -> Retained<NSFont> {
+pub(crate) fn inter_font(size: f64, bold: bool) -> Retained<NSFont> {
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGDataProviderCreateWithData(
@@ -231,7 +247,11 @@ fn inter_font(size: f64, bold: bool) -> Retained<NSFont> {
     }
 }
 
-fn load_svg_icon(mtm: MainThreadMarker, svg_bytes: &[u8], size: f64) -> Retained<NSImage> {
+pub(crate) fn load_svg_icon(
+    mtm: MainThreadMarker,
+    svg_bytes: &[u8],
+    size: f64,
+) -> Retained<NSImage> {
     let ns_data = NSData::with_bytes(svg_bytes);
     let img = NSImage::initWithData(mtm.alloc(), &ns_data).expect("Embedded Lucide SVG must parse");
     unsafe {
@@ -300,7 +320,7 @@ fn set_button_accessibility_label(button: &NSButton, label: &str) {
     let () = unsafe { objc2::msg_send![button, setAccessibilityLabel: &*s] };
 }
 
-fn set_button_tint(button: &NSButton, tint: &NSColor) {
+pub(crate) fn set_button_tint(button: &NSButton, tint: &NSColor) {
     unsafe {
         let () = objc2::msg_send![button, setContentTintColor: tint];
     }
@@ -319,7 +339,7 @@ fn attach_button_action(
     }
 }
 
-fn setup_svg_button(button: &NSButton, image: &NSImage, accessibility: &str) {
+pub(crate) fn setup_svg_button(button: &NSButton, image: &NSImage, accessibility: &str) {
     button.setBordered(false);
     button.setImage(Some(image));
     button.setTitle(&NSString::from_str(""));
@@ -573,7 +593,7 @@ define_class!(
     }
 );
 
-fn notch_button(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSButton> {
+pub(crate) fn notch_button(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSButton> {
     let button: Retained<SpotifastNotchButton> =
         unsafe { objc2::msg_send![mtm.alloc::<SpotifastNotchButton>(), initWithFrame: frame] };
     button.into_super()
@@ -626,7 +646,7 @@ struct NotchController {
 
 unsafe impl Send for NotchController {}
 
-fn set_view_corner_radius(view: &NSView, radius: f64) {
+pub(crate) fn set_view_corner_radius(view: &NSView, radius: f64) {
     unsafe {
         let layer: Option<Retained<NSObject>> = objc2::msg_send![view, layer];
         if let Some(layer) = layer {
@@ -636,7 +656,7 @@ fn set_view_corner_radius(view: &NSView, radius: f64) {
     }
 }
 
-fn configure_single_line_label(field: &NSTextField) {
+pub(crate) fn configure_single_line_label(field: &NSTextField) {
     unsafe {
         let () = objc2::msg_send![field, setMaximumNumberOfLines: 1isize];
         let () = objc2::msg_send![field, setUsesSingleLineMode: true];

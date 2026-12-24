@@ -639,6 +639,13 @@ pub(crate) fn run() -> eframe::Result<()> {
     // From here a polite SIGTERM quits like Quit, stopping Soloist and
     // saving the state, rather than ending the process where it stands.
     spotifast::terminate::listen(waker.clone());
+    // The notch and desktop widgets are pressed with no window open too, so
+    // they wake the shell rather than one window's context.
+    #[cfg(target_os = "macos")]
+    {
+        let waker = waker.clone();
+        spotifast::notch::set_waker(move || waker.wake());
+    }
     // Between headless ticks the shell sleeps until the next pass the app
     // asked for, a wake, or a menu item chosen; its sleep serves AppKit's
     // loop on macOS, so the menu-bar item answers meanwhile.
@@ -705,8 +712,6 @@ pub(crate) fn run() -> eframe::Result<()> {
                 spotifast::mac_menu::set_waker(move || ctx.request_repaint());
 
                 spotifast::notch::init();
-                let ctx_notch = cc.egui_ctx.clone();
-                spotifast::notch::set_waker(move || ctx_notch.request_repaint());
             }
             {
                 use raw_window_handle::HasDisplayHandle;

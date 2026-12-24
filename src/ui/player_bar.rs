@@ -238,6 +238,15 @@ pub(crate) fn draw_miniplayer_visualizer(
     }
 }
 
+/// The player bar visualizer's colours: the theme's own gradient, or the
+/// cover's for a palette without one.
+pub(crate) fn visualizer_colours(app: &App, dark: bool) -> Vec<Color32> {
+    app.palette.sunset().map_or_else(
+        || vis_colours(app.now_playing_palette(), app.palette.accent, dark),
+        |stops| stops.map(|color| within_brightness(color, dark)).to_vec(),
+    )
+}
+
 /// Draws the chosen spectrum or waveform of the song playing on this
 /// computer across `rect`, in the active theme’s colours. It reads the
 /// same post-equalizer, pre-volume sound as the mini player's visualizer,
@@ -248,10 +257,7 @@ fn visualizer(app: &mut App, ui: &egui::Ui, rect: Rect, now: Option<&NowPlaying>
     let mode = app.settings.player_bar_vis;
     let sounding = app.visualizer_sounding(now);
     let dark = ui.visuals().dark_mode;
-    let colours = app.palette.sunset().map_or_else(
-        || vis_colours(app.now_playing_palette(), app.palette.accent, dark),
-        |stops| stops.map(|color| within_brightness(color, dark)).to_vec(),
-    );
+    let colours = visualizer_colours(app, dark);
     // Over a light bar the same colour paints more strongly, or white
     // would wash it out.
     let strength = if dark { 1.0 } else { LIGHT_STRENGTH };
@@ -371,7 +377,7 @@ fn vis_colours(art: Option<&[[u8; 3]]>, accent: Color32, dark: bool) -> Vec<Colo
 
 /// The colour `at` the given fraction of the way along `colours`, from the
 /// first at 0 to the last at 1.
-fn swept(colours: &[Color32], at: f32) -> Color32 {
+pub(crate) fn swept(colours: &[Color32], at: f32) -> Color32 {
     let Some(last) = colours.len().checked_sub(1) else {
         return Color32::TRANSPARENT;
     };
