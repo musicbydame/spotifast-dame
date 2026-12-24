@@ -287,9 +287,8 @@ pub fn retire_sunset_themes(directory: &std::path::Path) -> std::io::Result<bool
 pub type ThemePair = fastframe_theme::Pair<Palette>;
 
 /// Adds the desktop's palettes to a normal launch: Omarchy's on Linux, with
-/// the packaged template and hook installed for the user. The shared
-/// palettes stay out: Spotifast installs its own sunset palettes instead
-/// ([`install_sunset_themes`]).
+/// the packaged template and hook installed for the user. Spotifast
+/// leaves the shared palette presets disabled.
 pub fn enable_desktop_themes(catalog: &mut Catalog) {
     catalog.enable_desktop_themes(fastframe_theme::DesktopThemes {
         slug: "spotifast",
