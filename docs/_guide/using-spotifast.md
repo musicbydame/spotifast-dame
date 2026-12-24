@@ -702,11 +702,18 @@ On macOS 14 or later, open the installed Spotifast app once. Right-click the
 desktop, choose **Edit Widgets**, search for **Spotifast** and add the medium
 **Now Playing** widget. It works independently of Spotifast's Settings switch.
 
-With a track selected, the widget shows its title, artist and playback controls.
-Click the title to show Spotifast. Previous, play/pause and next send commands
-to Spotifast and may bring it forward. With no track, click the widget to open
-the app. Spotifast requests a refresh when the track or play state changes.
-macOS schedules the refresh, so the display can lag behind the player.
+The widget is the mini player, in the skin chosen under **Settings > Mini
+player**, with the current song, its cover, a running clock and, in Windows
+Media Player skins, a moving seek bar. Its previous, play/pause and next buttons
+work, and may bring Spotifast forward. Click anywhere else to show Spotifast.
+The visualizer stands still, and the volume and seek sliders cannot be dragged:
+macOS does not let a widget do either. Spotifast requests a refresh when the
+song, play state, skin or theme changes. macOS schedules the refresh, so the
+widget can lag behind the player. After Spotifast quits, it shows the last song
+paused.
+
+If the widget looks grey, set **Widget style** to **Full-color** in the Mac's
+**System Settings > Desktop & Dock**.
 
 ### Show the live spectrum panel
 

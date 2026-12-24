@@ -142,6 +142,11 @@ fn dame_gradient(palette: &theme::Palette, dark: bool) -> [Color32; 3] {
         .expect("built-in palettes carry the Dame gradient")
 }
 
+/// Those colours at the brightness the miniplayer's visualizer paints them.
+pub(crate) fn miniplayer_colours(palette: &theme::Palette, dark: bool) -> [Color32; 3] {
+    dame_gradient(palette, dark).map(|colour| within_brightness(colour, dark))
+}
+
 /// Draws one of the main app's native visualizers inside the miniplayer's
 /// dedicated visualizer box, using the miniplayer's own analyser and exposure
 /// state so both windows stay independent. Returns whether it is still moving.
@@ -162,10 +167,7 @@ pub(crate) fn draw_miniplayer_visualizer(
     let sounding = app.visualizer_sounding(now_playing.as_ref());
     // The main bar's brightness and strength: a skin can put its controls
     // over the pane, as the main window does.
-    let dame: Vec<Color32> = dame_gradient(&app.palette, dark)
-        .map(|colour| within_brightness(colour, dark))
-        .into_iter()
-        .collect();
+    let dame = miniplayer_colours(&app.palette, dark);
     let strength = if dark { 1.0 } else { LIGHT_STRENGTH };
 
     match mode {
@@ -650,7 +652,7 @@ fn trace_freshness(age: usize, progress: f32) -> f32 {
 /// Winamp's bands as `points` heights from 0 to 1 across the bar. Each
 /// band keeps its own height, as Winamp drew it: nothing blurred, lifted or
 /// tapered. Between neighbouring bands the line eases from one to the next.
-fn contour(levels: &[f32], points: usize) -> Vec<f32> {
+pub(crate) fn contour(levels: &[f32], points: usize) -> Vec<f32> {
     let last = levels.len().saturating_sub(1);
     (0..points)
         .map(|point| {

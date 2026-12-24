@@ -124,7 +124,7 @@ and [How it connects](https://spotifast.rocks/how-it-connects/) for the details.
 
 On macOS 14 or later, open Spotifast once, right-click the desktop, choose
 **Edit Widgets** and search for **Spotifast**. Add **Now Playing** to see the
-track and artist and control playback. For the separate live spectrum panel,
+mini player in your skin, with the current song and working controls. For the separate live spectrum panel,
 turn on **Desktop widget** in Spotifast's playback settings.
 
 ## The Winamp mini player

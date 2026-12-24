@@ -161,6 +161,11 @@ fn wave(canvas: &mut Bitmap, area: Box2, color: Rgb, clip: &[Box2]) {
     }
 }
 
+/// The heights a still spectrum has, from 0 to 1.
+pub fn resting_bars() -> [f32; 19] {
+    BARS.map(|tenths| f32::from(tenths) / 10.0)
+}
+
 fn effects(canvas: &mut Bitmap, area: Box2, clip: &[Box2]) {
     let slot = area.width / BARS.len() as i32;
     if slot < 2 {
@@ -233,6 +238,14 @@ fn face() -> Option<skrifa::FontRef<'static>> {
 fn weight(font: &skrifa::FontRef<'_>, bold: bool) -> Location {
     font.axes()
         .location([("wght", if bold { 700.0 } else { 400.0 })])
+}
+
+/// Whether the interface font has every character of `text`.
+pub fn can_draw(text: &str) -> bool {
+    face().is_some_and(|font| {
+        let map = font.charmap();
+        text.chars().all(|character| map.map(character).is_some())
+    })
 }
 
 /// How wide text is in the interface font.

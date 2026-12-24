@@ -1533,10 +1533,6 @@ impl App {
             .unwrap_or(Page::Home);
 
         let palette = settings.fixed_palette().unwrap_or_else(Palette::dark);
-        #[cfg(target_os = "macos")]
-        let files = crate::mac_gallery::file_writer(&dirs.cache);
-        #[cfg(not(target_os = "macos"))]
-        let files = fastframe_file::Writer::new();
         let mut app = Self {
             custom_themes: theme::Catalog::default(),
             sunset_install: None,
@@ -1688,7 +1684,7 @@ impl App {
             liked_recheck_at: None,
             home: HomeData::default(),
             plays,
-            files,
+            files: fastframe_file::Writer::new(),
             #[cfg(target_os = "macos")]
             gallery: Default::default(),
             listening: None,
@@ -17574,8 +17570,11 @@ impl App {
         crate::notch::sync_state(enabled, is_background, track_info.as_ref());
         // Only the real instance publishes. A demo shares no widget state.
         if self.control_now_playing.is_some() {
-            self.gallery
-                .sync(&self.files, &self.dirs.cache, track_info.as_ref());
+            let look = self.gallery_look(track_info.as_ref());
+            if self.gallery.changed(&look) {
+                let deck = self.wmp_deck();
+                self.gallery.publish(&self.dirs, look, deck);
+            }
         }
         self.sync_desktop_widget(track_info);
         // Only schedule a fast repaint while the card is actively expanded or
@@ -17584,6 +17583,25 @@ impl App {
         // One frame at 60 Hz.
         if enabled && active {
             _ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn gallery_look(
+        &self,
+        track: Option<&crate::notch::NotchTrackInfo>,
+    ) -> crate::mac_gallery::Look {
+        crate::mac_gallery::Look {
+            skin: self.settings.skin.clone(),
+            palette: self.palette,
+            visualizer: self.settings.vis != crate::settings::VisMode::Off
+                && self.settings.player_bar_vis != crate::settings::PlayerBarVis::Off,
+            uri: track.map(|track| track.uri.clone()),
+            title: track.map(|track| track.title.clone()),
+            art: track.and_then(|track| track.art_path.clone()),
+            playing: track.is_some_and(|track| track.playing),
+            position_ms: track.map_or(0, |track| i64::from(track.position_ms)),
+            at_ms: jiff::Timestamp::now().as_millisecond(),
         }
     }
 
@@ -17889,7 +17907,9 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         if self.control_now_playing.is_some() {
-            self.gallery.sync(&self.files, &self.dirs.cache, None);
+            // The widget outlives the app: leave it paused, not counting on.
+            let deck = self.wmp_deck();
+            self.gallery.finish(&self.dirs, deck);
         }
         self.save_state();
         self.flush_files();

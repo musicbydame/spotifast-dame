@@ -313,9 +313,9 @@ On macOS, settings, state, and the logs are in
 interface memory are in `app.ron`, in `%APPDATA%\spotifast\data` on Windows.
 
 The Mac's Now Playing widget reads only `widget/now-playing.json` in the
-Spotifast cache. It contains the current title, artist and play state. Spotifast
-writes `null` when there is no track or the app quits normally. It is safe to
-delete. The widget uses `spotifast-widget://` links for previous, play/pause,
+Spotifast cache. It contains a picture of the mini player with the current
+song, its title, artist and timing, and where the buttons are. The last song
+stays in it after Spotifast quits. It is safe to delete. The widget uses `spotifast-widget://` links for previous, play/pause,
 next and opening the window.
 
 ### Portable copies

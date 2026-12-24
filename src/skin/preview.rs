@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use super::layout::{self, Area};
 use super::sprites::{self, Sprite};
 use super::wmp::deck::{Deck, PlayState, Song};
+use super::wmp::live::ViewState;
 use super::wmp::paint::Paint;
 use super::wmp::picture::Images;
 use super::wmp::runtime::Runtime;
@@ -68,9 +69,35 @@ fn wait_for_pictures(images: &mut Images, until: Instant) {
     images.poll();
 }
 
-fn media_player(name: &str, wmp: Arc<Wmp>) -> Option<Bitmap> {
+/// A skin's first view once it has settled with this deck.
+pub(crate) struct Still {
+    runtime: Runtime,
+    key: u32,
+    now: Instant,
+    pub paints: Vec<Paint>,
+    pub size: (u32, u32),
+}
+
+impl Still {
+    pub fn view(&self) -> Option<&ViewState> {
+        Some(&self.runtime.view(self.key)?.state)
+    }
+
+    /// What the view draws after the player moved on to `deck`.
+    pub fn moved_to(&mut self, deck: Deck) -> Vec<Paint> {
+        self.now += TICK;
+        self.runtime.tick(deck, self.now);
+        settled_paints(
+            &mut self.runtime,
+            self.key,
+            self.now,
+            Instant::now() + PICTURE_WAIT,
+        )
+    }
+}
+
+pub(crate) fn run(name: &str, wmp: Arc<Wmp>, deck: Deck) -> Option<Still> {
     let deadline = Instant::now() + BUDGET;
-    let deck = deck();
     let mut runtime = Runtime::new(
         name.to_owned(),
         wmp,
@@ -100,8 +127,19 @@ fn media_player(name: &str, wmp: Arc<Wmp>) -> Option<Bitmap> {
     if width < 1.0 || height < 1.0 {
         return None;
     }
-    let mut canvas = raster::canvas(width.round() as u32, height.round() as u32);
-    raster::draw(&paints, &mut canvas);
+    Some(Still {
+        runtime,
+        key,
+        now,
+        paints,
+        size: (width.round() as u32, height.round() as u32),
+    })
+}
+
+fn media_player(name: &str, wmp: Arc<Wmp>) -> Option<Bitmap> {
+    let still = run(name, wmp, deck())?;
+    let mut canvas = raster::canvas(still.size.0, still.size.1);
+    raster::draw(&still.paints, &mut canvas);
     Some(canvas)
 }
 
@@ -184,8 +222,9 @@ impl Sheets<'_> {
     }
 }
 
-/// The classic main window, as it stands partway through a song.
-fn classic(skin: &Skin) -> Bitmap {
+/// The classic main window playing `deck`. With `clock` off the time and the
+/// seek thumb are left out, for a caller that moves its own.
+pub(crate) fn classic(skin: &Skin, deck: &Deck, clock: bool) -> Bitmap {
     let (width, height) = (layout::WINDOW_WIDTH, layout::WINDOW_HEIGHT);
     let mut sheets = Sheets {
         skin,
@@ -205,12 +244,24 @@ fn classic(skin: &Skin) -> Bitmap {
     s.put(sprites::SHADE_BUTTON, layout::SHADE_BUTTON);
     s.put(sprites::CLOSE_BUTTON, layout::CLOSE_BUTTON);
     s.put(sprites::CLUTTER_BAR, layout::CLUTTER_BAR);
-    s.put(sprites::STATUS_PLAYING, layout::STATUS);
+    let playing = matches!(deck.state, PlayState::Playing | PlayState::Buffering);
+    s.put(
+        match deck.state {
+            PlayState::Playing | PlayState::Buffering => sprites::STATUS_PLAYING,
+            PlayState::Paused => sprites::STATUS_PAUSED,
+            PlayState::Stopped => sprites::STATUS_STOPPED,
+        },
+        layout::STATUS,
+    );
     s.put(sprites::WORK_INDICATOR_OFF, layout::WORK_INDICATOR);
     s.put(sprites::STEREO_ON, layout::STEREO);
     s.put(sprites::MONO_OFF, layout::MONO);
     let extended = skin.has_extended_digits();
-    for (digit, cell) in [0, 1, 2, 3].into_iter().zip(layout::TIME_DIGITS) {
+    let clock = clock && deck.song.is_some();
+    let (minutes, seconds) = (deck.position_s as u32 / 60, deck.position_s as u32 % 60);
+    let digits = [minutes / 10 % 10, minutes % 10, seconds / 10, seconds % 10];
+    let shown = if clock { &digits[..] } else { &[] };
+    for (&digit, cell) in shown.iter().zip(layout::TIME_DIGITS) {
         let sprite = if extended {
             sprites::digit_ex(digit)
         } else {
@@ -223,11 +274,18 @@ fn classic(skin: &Skin) -> Bitmap {
     } else {
         s.put(sprites::NUMBERS_NO_MINUS, layout::MINUS);
     }
-    s.bars();
-    s.text("SPOTIFAST - SONG ONE", layout::MARQUEE);
-    s.text("320", layout::KBPS);
-    s.text("44", layout::KHZ);
-    let volume = 70;
+    if playing {
+        s.bars();
+    }
+    if let Some(song) = &deck.song {
+        s.text(
+            &format!("{} - {}", song.artist, song.title),
+            layout::MARQUEE,
+        );
+        s.text("320", layout::KBPS);
+        s.text("44", layout::KHZ);
+    }
+    let volume = u32::from(deck.volume);
     s.put(
         sprites::volume_frame((volume * (sprites::SLIDER_FRAMES - 1) + 50) / 100),
         layout::VOLUME,
@@ -246,13 +304,21 @@ fn classic(skin: &Skin) -> Bitmap {
     s.put(sprites::EQ_OFF, layout::EQ_BUTTON);
     s.put(sprites::PLAYLIST_OFF, layout::PLAYLIST_BUTTON);
     s.put(sprites::POSITION_TRACK, layout::POSITION);
-    s.at(
-        sprites::POSITION_THUMB,
-        layout::POSITION.x + layout::POSITION_TRAVEL * 2 / 5,
-        layout::POSITION.y,
-    );
+    if let Some(song) = deck.song.as_ref().filter(|_| clock) {
+        let share = (deck.position_s / song.duration_s.max(1.0)).clamp(0.0, 1.0);
+        s.at(
+            sprites::POSITION_THUMB,
+            layout::POSITION.x + (share * f64::from(layout::POSITION_TRAVEL)) as u32,
+            layout::POSITION.y,
+        );
+    }
     s.put(sprites::PREVIOUS, layout::PREVIOUS);
-    s.put(sprites::PLAY_PRESSED, layout::PLAY);
+    let play = if playing {
+        sprites::PLAY_PRESSED
+    } else {
+        sprites::PLAY
+    };
+    s.put(play, layout::PLAY);
     s.put(sprites::PAUSE, layout::PAUSE);
     s.put(sprites::STOP, layout::STOP);
     s.put(sprites::NEXT, layout::NEXT);
@@ -278,16 +344,15 @@ fn cut_to(canvas: &mut Bitmap, mask: &Mask) {
     }
 }
 
-/// `bitmap` no bigger than [`MAX_SIDE`], with its see-through edges kept
+/// `bitmap` no bigger than `side`, with its see-through edges kept
 /// clean: the colour under a clear pixel must not bleed into its neighbours.
-fn shrunk(bitmap: Bitmap) -> Option<Bitmap> {
+pub(crate) fn shrunk(bitmap: Bitmap, side: u32) -> Option<Bitmap> {
     let longest = bitmap.width.max(bitmap.height);
-    if longest <= MAX_SIDE {
+    if longest <= side {
         return Some(bitmap);
     }
-    let width = (u64::from(bitmap.width) * u64::from(MAX_SIDE) / u64::from(longest)).max(1) as u32;
-    let height =
-        (u64::from(bitmap.height) * u64::from(MAX_SIDE) / u64::from(longest)).max(1) as u32;
+    let width = (u64::from(bitmap.width) * u64::from(side) / u64::from(longest)).max(1) as u32;
+    let height = (u64::from(bitmap.height) * u64::from(side) / u64::from(longest)).max(1) as u32;
     let mut rgba = bitmap.rgba;
     for pixel in rgba.as_chunks_mut::<4>().0 {
         let alpha = u32::from(pixel[3]);
@@ -317,7 +382,7 @@ fn shrunk(bitmap: Bitmap) -> Option<Bitmap> {
 pub fn of_skin(skin: &Skin) -> Option<Bitmap> {
     let picture = match &skin.wmp {
         Some(wmp) => media_player(&skin.name, wmp.clone())?,
-        None => classic(skin),
+        None => classic(skin, &deck(), true),
     };
     let solid = picture
         .rgba
@@ -329,7 +394,7 @@ pub fn of_skin(skin: &Skin) -> Option<Bitmap> {
     if solid * 100 < MIN_SOLID_PERCENT * (picture.rgba.len() / 4) {
         return None;
     }
-    shrunk(picture)
+    shrunk(picture, MAX_SIDE)
 }
 
 /// The preview of a skin in a file or folder.
@@ -445,11 +510,14 @@ mod tests {
                 });
             }
         }
-        let small = shrunk(Bitmap {
-            width: 960,
-            height: 600,
-            rgba,
-        })
+        let small = shrunk(
+            Bitmap {
+                width: 960,
+                height: 600,
+                rgba,
+            },
+            MAX_SIDE,
+        )
         .unwrap();
         assert_eq!((small.width, small.height), (MAX_SIDE, 300));
         assert!(

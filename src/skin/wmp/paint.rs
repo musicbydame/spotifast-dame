@@ -1408,7 +1408,7 @@ pub fn custom_index(value: f64, min: f64, max: f64, count: i32, reversed: bool) 
     if reversed { count - 1 - index } else { index }
 }
 
-fn ellipsised(
+pub(crate) fn ellipsised(
     text: &str,
     width: f32,
     measure: &Measure,
