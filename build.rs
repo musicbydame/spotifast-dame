@@ -43,6 +43,9 @@ fn glew_library(lib: &std::path::Path) -> Option<&'static str> {
 }
 
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        widget_reload();
+    }
     #[cfg(feature = "soloist-native-audio")]
     native_soloist_audio();
     fastframe_i18n::build::compile_catalogs("assets/i18n");
@@ -117,4 +120,51 @@ fn native_soloist_audio() {
         println!("cargo:rustc-link-lib=uuid");
     }
     build.compile("spotifast_soloist_audio");
+}
+
+/// WidgetCenter has a Swift API. Only the small reload call lives in the
+/// player. The widget itself is compiled separately when bundling the app.
+fn widget_reload() {
+    use std::process::Command;
+    let source = "packaging/macos/widget/Reload.swift";
+    println!("cargo:rerun-if-changed={source}");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
+    let arch = if arch == "aarch64" { "arm64" } else { &arch };
+    let swift = Command::new("xcrun")
+        .args(["--find", "swiftc"])
+        .output()
+        .unwrap();
+    assert!(
+        swift.status.success(),
+        "swiftc is required for the macOS widget"
+    );
+    let swift = String::from_utf8(swift.stdout).unwrap();
+    let swift = std::path::Path::new(swift.trim());
+    let status = Command::new("xcrun")
+        .arg("swiftc")
+        .args([
+            "-target",
+            &format!("{arch}-apple-macosx11.0"),
+            "-parse-as-library",
+            "-O",
+            "-emit-library",
+            "-static",
+            source,
+            "-o",
+        ])
+        .arg(out.join("libwidget_reload.a"))
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "could not compile the WidgetKit reload call"
+    );
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-search=native=/usr/lib/swift");
+    println!(
+        "cargo:rustc-link-search=native={}/../lib/swift/macosx",
+        swift.parent().unwrap().display()
+    );
+    println!("cargo:rustc-link-lib=static=widget_reload");
 }

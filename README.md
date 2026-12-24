@@ -120,6 +120,13 @@ both using your computer's protected storage. See
 [Getting started](https://spotifast.rocks/getting-started/) for the full walkthrough
 and [How it connects](https://spotifast.rocks/how-it-connects/) for the details.
 
+## On the Mac desktop
+
+On macOS 14 or later, open Spotifast once, right-click the desktop, choose
+**Edit Widgets** and search for **Spotifast**. Add **Now Playing** to see the
+track and artist and control playback. For the separate live spectrum panel,
+turn on **Desktop widget** in Spotifast's playback settings.
+
 ## The Winamp mini player
 
 A classic look for your music, with Winamp 2 `.wsz` and Windows Media Player `.wmz` skins, an equalizer,

@@ -312,6 +312,12 @@ On macOS, settings, state, and the logs are in
 `%LOCALAPPDATA%\paolino\spotifast\cache`. The main window's size and
 interface memory are in `app.ron`, in `%APPDATA%\spotifast\data` on Windows.
 
+The Mac's Now Playing widget reads only `widget/now-playing.json` in the
+Spotifast cache. It contains the current title, artist and play state. Spotifast
+writes `null` when there is no track or the app quits normally. It is safe to
+delete. The widget uses `spotifast-widget://` links for previous, play/pause,
+next and opening the window.
+
 ### Portable copies
 
 Since 0.13.4, Spotifast started from the Windows ZIP keeps its files in a

@@ -696,6 +696,20 @@ Settings under **Playback on this computer**.
 
 ## Desktop widget
 
+### Add Now Playing from Edit Widgets
+
+On macOS 14 or later, open the installed Spotifast app once. Right-click the
+desktop, choose **Edit Widgets**, search for **Spotifast** and add the medium
+**Now Playing** widget. It works independently of Spotifast's Settings switch.
+
+With a track selected, the widget shows its title, artist and playback controls.
+Click the title to show Spotifast. Previous, play/pause and next send commands
+to Spotifast and may bring it forward. With no track, click the widget to open
+the app. Spotifast requests a refresh when the track or play state changes.
+macOS schedules the refresh, so the display can lag behind the player.
+
+### Show the live spectrum panel
+
 On macOS, Spotifast can keep a small player on the desktop, behind your other
 windows and on every Space. It shows the artwork, title, artist and progress,
 with previous, play/pause and next. While music plays on this computer, a live

@@ -33,6 +33,11 @@
             </array>
             <key>CFBundleTypeRole</key><string>Viewer</string>
         </dict>
+        <dict>
+            <key>CFBundleURLName</key><string>Spotifast widget</string>
+            <key>CFBundleURLSchemes</key><array><string>spotifast-widget</string></array>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+        </dict>
     </array>
     <key>NSHumanReadableCopyright</key><string>© 2026 Carmine Paolino. MIT License. Not affiliated with Spotify AB.</string>
 </dict>

@@ -26,7 +26,7 @@ security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password
 security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
 mkdir -p dist
 app='dist/Spotifast Preview.app'
-bash packaging/macos/bundle.sh target/release/spotifast "$app" "$PREVIEW_VERSION"
+CODESIGN_IDENTITY="$APPLE_SIGNING_IDENTITY" bash packaging/macos/bundle.sh target/release/spotifast "$app" "$PREVIEW_VERSION"
 # Retain the stable signing identity so its keychain grants remain accessible.
 # macOS runs one Spotifast copy at a time; the preview shares its saved setup.
 /usr/libexec/PlistBuddy -c 'Set :CFBundleName Spotifast Preview' "$app/Contents/Info.plist"

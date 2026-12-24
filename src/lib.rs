@@ -29,6 +29,8 @@ pub mod local_tags;
 pub mod look;
 pub mod lyrics;
 #[cfg(target_os = "macos")]
+mod mac_gallery;
+#[cfg(target_os = "macos")]
 pub mod mac_links;
 pub mod mac_menu;
 #[cfg(target_os = "macos")]

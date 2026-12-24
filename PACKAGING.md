@@ -180,6 +180,16 @@ immutable workflow reference, and the gem installation pins in the release and
 CI workflows together.
 Applications need no packaging Gemfile, lockfile or Ruby wrapper.
 
+## macOS desktop widget
+
+Mac builds use `xcrun swiftc` for the WidgetKit refresh call. With a macOS 14
+or newer SDK, `packaging/macos/bundle.sh` builds the matching architectures
+of `SpotifastWidget.appex` and signs the extension before signing the app.
+The app still targets macOS 11. Run
+`bash packaging/macos/widget/test-bundle.sh /path/to/Spotifast.app` to check
+the extension, its sandbox access and the signatures. A bare Cargo binary
+does not register a widget in Edit Widgets.
+
 ## Automatic macOS notarization
 
 The macOS release job builds the app first, then selects

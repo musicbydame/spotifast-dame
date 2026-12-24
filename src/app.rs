@@ -828,6 +828,8 @@ pub struct App {
     pub plays: crate::history::History,
     /// Writes settings, session and history off the UI thread.
     files: fastframe_file::Writer,
+    #[cfg(target_os = "macos")]
+    gallery: crate::mac_gallery::Gallery,
     /// Current track timing used to decide when a play counts.
     listening: Option<Listening>,
     pub recents: crate::model::CursorList<crate::api::models::PlayHistory>,
@@ -1531,6 +1533,10 @@ impl App {
             .unwrap_or(Page::Home);
 
         let palette = settings.fixed_palette().unwrap_or_else(Palette::dark);
+        #[cfg(target_os = "macos")]
+        let files = crate::mac_gallery::file_writer(&dirs.cache);
+        #[cfg(not(target_os = "macos"))]
+        let files = fastframe_file::Writer::new();
         let mut app = Self {
             custom_themes: theme::Catalog::default(),
             sunset_install: None,
@@ -1682,7 +1688,9 @@ impl App {
             liked_recheck_at: None,
             home: HomeData::default(),
             plays,
-            files: fastframe_file::Writer::new(),
+            files,
+            #[cfg(target_os = "macos")]
+            gallery: Default::default(),
             listening: None,
             recents: crate::model::CursorList::default(),
             recents_view: std::sync::Arc::from([]),
@@ -17564,6 +17572,11 @@ impl App {
             }
         });
         crate::notch::sync_state(enabled, is_background, track_info.as_ref());
+        // Only the real instance publishes. A demo shares no widget state.
+        if self.control_now_playing.is_some() {
+            self.gallery
+                .sync(&self.files, &self.dirs.cache, track_info.as_ref());
+        }
         self.sync_desktop_widget(track_info);
         // Only schedule a fast repaint while the card is actively expanded or
         // animating. Hover and state-change callbacks already call notch::wake()
@@ -17873,6 +17886,10 @@ impl App {
         if std::mem::take(&mut self.skin_return) {
             self.settings.winamp_window = true;
             self.settings_dirty = true;
+        }
+        #[cfg(target_os = "macos")]
+        if self.control_now_playing.is_some() {
+            self.gallery.sync(&self.files, &self.dirs.cache, None);
         }
         self.save_state();
         self.flush_files();

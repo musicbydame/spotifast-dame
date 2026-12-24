@@ -1,4 +1,4 @@
-//! Spotify links macOS hands the app.
+//! Spotify links and WidgetKit controls macOS hands the app.
 //!
 //! An app registered for the `spotify` scheme (`CFBundleURLTypes` in
 //! `packaging/macos/Info.plist`) gets each link as an Apple Event, never on
@@ -67,9 +67,33 @@ mod mac_impl {
         }
     );
 
+    // Any app can open the scheme. Accept only the four literal widget links.
+    fn command(text: &str) -> Option<ControlCommand> {
+        match text {
+            "spotifast-widget://previous" => Some(ControlCommand::Previous),
+            "spotifast-widget://play-pause" => Some(ControlCommand::PlayPause),
+            "spotifast-widget://next" => Some(ControlCommand::Next),
+            "spotifast-widget://show" => Some(ControlCommand::Show),
+            _ => crate::link::parse(text).map(ControlCommand::OpenLink),
+        }
+    }
+
+    #[test]
+    fn widget_links_are_exact_and_leave_spotify_links_alone() {
+        use ControlCommand::*;
+        assert_eq!(command("spotifast-widget://previous"), Some(Previous));
+        assert_eq!(command("spotifast-widget://play-pause"), Some(PlayPause));
+        assert_eq!(command("spotifast-widget://next"), Some(Next));
+        assert_eq!(command("spotifast-widget://show"), Some(Show));
+        assert_eq!(command("spotifast-widget://next?count=2"), None);
+        assert_eq!(command("spotifast-widget://play-uri"), None);
+        let link = "spotify:track:4uLU6hMCjMI75M1A2tKUQC";
+        assert_eq!(command(link), Some(OpenLink(link.to_owned())));
+    }
+
     fn deliver(text: &str) {
-        let Some(uri) = crate::link::parse(text) else {
-            log::warn!("not a Spotify link: {text}");
+        let Some(command) = command(text) else {
+            log::warn!("unrecognised link");
             return;
         };
         let Ok(sink) = SINK.lock() else {
@@ -79,7 +103,7 @@ mod mac_impl {
             commands
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .push(ControlCommand::OpenLink(uri));
+                .push(command);
             waker.wake();
         }
     }
