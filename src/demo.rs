@@ -617,7 +617,7 @@ pub fn populate(app: &mut App) {
     app.recents.complete = false;
     // Podcast shelf: episodes to continue and new ones, dated from today so
     // the new ones stay new.
-    let today = jiff::Zoned::now().date();
+    let today = jiff::ZonedDateTime::now().date();
     app.home.podcasts = (0..4)
         .map(|show_index| {
             let episodes = (0..3)
@@ -1578,7 +1578,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     crate::app::local_file_key(DEMO_LOCAL_FOUND),
                     "/home/you/Music/Kitchen Demo.mp3".into(),
                 );
-                app.local_files = Some(("/home/you/Music".into(), std::sync::Arc::new(uris)));
+                app.local_files =
+                    Some(("/home/you/Music".into(), std::sync::Arc::new(uris.into())));
             }
             "rtl" => {
                 if let Some(page) = app.playlist_pages.get_mut("pl1") {
@@ -1740,6 +1741,12 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
             "dark" => {
                 app.settings.theme = crate::settings::ThemeChoice::Dark;
                 app.actions.push(Action::SettingsChanged);
+            }
+            // Settings filtered down to the equalizer, with Rock applied.
+            "settings-equalizer" => {
+                app.winamp.demo_settings_filter = Some("Equalizer".into());
+                app.settings.eq_on = true;
+                app.settings.eq_bands_db = crate::eq::PRESETS[13].bands_db;
             }
             // Settings filtered down to the skin cards.
             "settings-skins" => {
@@ -3459,6 +3466,125 @@ mod tests {
             app.actions
         );
         app.backend.shutdown();
+    }
+
+    /// Long saved and podcast episode lists retain their scroll extent and
+    /// play the visible episode, including its resume point, far down the list.
+    #[test]
+    fn virtual_episode_lists_keep_their_rows_and_play_actions() {
+        for dark in [false, true] {
+            for size in [egui::vec2(720.0, 600.0), egui::vec2(1280.0, 800.0)] {
+                for podcast in [false, true] {
+                    let (ctx, mut app) = accessible_app("virtual-episodes");
+                    if dark {
+                        ctx.set_visuals(egui::Visuals::dark());
+                    } else {
+                        ctx.set_visuals(egui::Visuals::light());
+                    }
+                    app.palette = if dark {
+                        crate::theme::Palette::dark()
+                    } else {
+                        crate::theme::Palette::light()
+                    };
+                    let mut template = app.library.episodes.items[0].clone();
+                    template.episode.images.clear();
+                    template.episode.resume_point = Some(ResumePoint {
+                        fully_played: false,
+                        resume_position_ms: 600_000,
+                    });
+                    let episodes: Vec<_> = (0..1000)
+                        .map(|index| {
+                            let mut saved = template.clone();
+                            saved.episode.name = format!("Virtual episode {index}");
+                            saved.episode.uri = format!("spotify:episode:virtual{index}");
+                            saved
+                        })
+                        .collect();
+                    let show = app.show_pages.get_mut("sh0").unwrap();
+                    show.episodes.items = episodes.iter().map(|s| s.episode.clone()).collect();
+                    show.episodes.total = Some(1000);
+                    app.library.episodes.items = episodes;
+                    app.library.episodes.total = Some(1000);
+                    for offset in [0.0, 400.0 * crate::ui::show::EPISODE_ROW_HEIGHT] {
+                        // Start a separate click sequence after scrolling, even
+                        // when a later row occupies the same screen position.
+                        let mut frame_time = if offset == 0.0 { 0.0 } else { 1.0 };
+                        let mut draw = |events| {
+                            frame_time += 1.0 / 60.0;
+                            let mut height = 0.0;
+                            let mut output = ctx.run_ui(
+                                egui::RawInput {
+                                    screen_rect: Some(egui::Rect::from_min_size(
+                                        egui::Pos2::ZERO,
+                                        size,
+                                    )),
+                                    time: Some(frame_time),
+                                    events,
+                                    ..Default::default()
+                                },
+                                |ui| {
+                                    let scroll = egui::ScrollArea::vertical()
+                                        .vertical_scroll_offset(offset)
+                                        .show(ui, |ui| {
+                                            if podcast {
+                                                crate::ui::show::show(&mut app, ui, "sh0");
+                                            } else {
+                                                crate::ui::library::show(
+                                                    &mut app,
+                                                    ui,
+                                                    Page::Episodes,
+                                                );
+                                            }
+                                        });
+                                    height = scroll.content_size.y;
+                                },
+                            );
+                            output.textures_delta.clear();
+                            assert!(height >= 1000.0 * crate::ui::show::EPISODE_ROW_HEIGHT);
+                            menu_text(&output)
+                        };
+                        draw(vec![]);
+                        let text = draw(vec![]);
+                        let rows: Vec<_> = text
+                            .iter()
+                            .filter(|(name, rect)| {
+                                name.starts_with("Virtual episode ")
+                                    && rect.center().y > 0.0
+                                    && rect.center().y < size.y
+                            })
+                            .collect();
+                        assert!(!rows.is_empty() && rows.len() < 10, "{rows:?}");
+                        let (name, rect) = rows[0];
+                        let index: usize = name
+                            .strip_prefix("Virtual episode ")
+                            .unwrap()
+                            .parse()
+                            .unwrap();
+                        if offset == 0.0 {
+                            assert_eq!(index, 0);
+                        } else {
+                            assert!((390..410).contains(&index), "{index}");
+                        }
+                        for _ in 0..2 {
+                            draw(pointer_click(rect.center(), egui::PointerButton::Primary));
+                        }
+                        assert!(
+                            app.actions.iter().any(|action| matches!(
+                                action,
+                                Action::PlayEpisode { uri, resume_ms: Some(600_000) }
+                                    if *uri == format!("spotify:episode:virtual{index}")
+                            )),
+                            "{:?}",
+                            app.actions
+                        );
+                        app.actions.clear();
+                    }
+                    assert_eq!(app.library.episodes.items.len(), 1000);
+                    assert_eq!(app.show_pages["sh0"].episodes.items.len(), 1000);
+                    app.backend.shutdown();
+                }
+            }
+        }
     }
 
     /// Spotify lists audiobooks among saved shows, but librespot can't play
@@ -6868,6 +6994,37 @@ mod tests {
         );
     }
 
+    /// A notice too long for the mini player's marquee moves through it
+    /// with no song loaded, as a song's name does, until the notice leaves.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_long_notice_moves_through_the_mini_players_marquee() {
+        let (ctx, mut app) = accessible_app("winamp-notice");
+        app.backend.set_offline(true);
+        apply_flags(&mut app, None, Some("winamp"));
+        app.remote = None;
+        app.local.track = None;
+        assert!(app.now_playing().is_none());
+        let delay = |app: &mut App| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.frame_ui(ui));
+            output.textures_delta.clear();
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        // The first frames settle start-up work that asks for frames of its
+        // own; the steady state is what matters.
+        app.toast("Downloading MilkDrop preset packs, which takes a while");
+        for _ in 0..3 {
+            delay(&mut app);
+        }
+        let moving = delay(&mut app);
+        assert!(
+            moving <= std::time::Duration::from_millis(250),
+            "the marquee moves a character every 220 ms, not when the notice \
+             leaves: asked for {moving:?}"
+        );
+        app.backend.shutdown();
+    }
+
     /// The player bar's visualizer draws only when chosen and while the
     /// song plays on this computer, and asks for frames only then.
     #[cfg(feature = "demo")]
@@ -7064,6 +7221,65 @@ mod tests {
         // #then the tooltip is gone
         let shown = draw(&mut app, play);
         assert!(!shown.iter().any(|text| text == tip), "{shown:?}");
+        app.backend.shutdown();
+    }
+
+    /// Over the format badge only the badge's own tooltip shows. The badge
+    /// takes no clicks, so egui calls the empty space behind it hovered as
+    /// well, and its tooltip used to cover the badge's (#1512).
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_format_badge_shows_its_own_tooltip() {
+        let (ctx, mut app) = accessible_app("player-bar-badge-tooltip");
+        apply_flags(&mut app, None, Some("soloist-playing"));
+        app.soloist_audio = true;
+        ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let mut time = 0.0;
+        let mut draw = |app: &mut App, pos: egui::Pos2| {
+            time += 1.0;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    time: Some(time),
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                },
+                |ui| crate::ui::player_bar::show(app, ui),
+            );
+            output.textures_delta.clear();
+            menu_text(&output)
+        };
+        let tip = "Click to change the visualizer";
+        let shows = |found: &[(String, egui::Rect)], words: &str| {
+            found.iter().any(|(text, _)| text.contains(words))
+        };
+
+        // #given the visualizer's tooltip shown over the empty space
+        let empty = egui::pos2(6.0, 796.0);
+        for _ in 0..3 {
+            draw(&mut app, empty);
+        }
+        let found = draw(&mut app, empty);
+        assert!(shows(&found, tip), "{found:?}");
+        let badge = found
+            .iter()
+            .find(|(text, _)| text.starts_with("FLAC"))
+            .unwrap_or_else(|| panic!("the format badge is drawn: {found:?}"))
+            .1
+            .center();
+
+        // #when the pointer rests on the badge
+        for _ in 0..3 {
+            draw(&mut app, badge);
+        }
+
+        // #then the badge explains itself, and only itself
+        let found = draw(&mut app, badge);
+        assert!(shows(&found, "Sample rate"), "{found:?}");
+        assert!(!shows(&found, tip), "{found:?}");
         app.backend.shutdown();
     }
 
@@ -7877,7 +8093,7 @@ mod tests {
                 pointer_click(details, egui::PointerButton::Primary),
             );
             search_frame(&ctx, &mut app, vec![]);
-            let output = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -7887,6 +8103,8 @@ mod tests {
                 },
                 |ui| crate::ui::search::show(&mut app, ui),
             );
+            // A cover may arrive in this very frame.
+            output.textures_delta.clear();
             let text = menu_text(&output);
             let tree = output.platform_output.accesskit_update.unwrap();
             // A menu item spans its menu, so its width is the menu's.

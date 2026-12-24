@@ -356,7 +356,46 @@ impl<T> PagedList<T> {
         self.window_request = None;
     }
 
-    fn join_windows(&mut self) {
+    /// The loaded row at `position`, in the items or in a parked window.
+    pub fn at(&self, position: u32) -> Option<&T> {
+        let within = |start: u32, items: &'_ Vec<T>| {
+            position
+                .checked_sub(start)
+                .is_some_and(|index| (index as usize) < items.len())
+        };
+        if within(self.base_offset, &self.items) {
+            return self.items.get((position - self.base_offset) as usize);
+        }
+        let (start, items) = self.windows.range(..=position).next_back()?;
+        items.get((position - start) as usize)
+    }
+
+    /// Every loaded row, the parked windows' after the items.
+    pub fn loaded(&self) -> impl Iterator<Item = &T> {
+        self.items.iter().chain(self.windows.values().flatten())
+    }
+
+    /// Parks a page beside the items instead of moving them to it, for a
+    /// list whose items stay the rows from the top. The page wins over rows
+    /// already parked there.
+    pub fn park(&mut self, offset: u32, items: Vec<T>) {
+        if items.is_empty() {
+            return;
+        }
+        let mut parked = Self {
+            items,
+            base_offset: offset,
+            windows: std::mem::take(&mut self.windows),
+            ..Default::default()
+        };
+        parked.join_windows();
+        self.windows = parked.windows;
+        self.windows.insert(parked.base_offset, parked.items);
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Merges the windows that reach the items into them.
+    pub fn join_windows(&mut self) {
         // The incoming page wins overlaps; retain cached rows on either side.
         loop {
             let end = self.base_offset.saturating_add(self.items.len() as u32);
@@ -727,6 +766,9 @@ pub struct HomeData {
     pub podcasts: Vec<(Show, Vec<Episode>)>,
     /// The Home generation whose podcast episodes were last asked for.
     pub podcasts_generation: u64,
+    /// When the podcast episodes were last asked for, and for which shows:
+    /// an automatic refresh within the hour leaves them as they are.
+    pub podcasts_asked: Option<(Instant, Vec<String>)>,
     pub generation: u64,
     pub top_songs_generation: u64,
     pub top_songs_generations: [u64; 3],
@@ -911,6 +953,23 @@ pub struct PlaylistPage {
     /// When to read the metadata again while Spotify still reports the
     /// pre-write snapshot.
     pub snapshot_recheck_at: Option<Instant>,
+    /// When the header was last asked for or answered, to notice that the
+    /// playlist changed on Spotify while its page stays open.
+    pub header_checked_at: Option<Instant>,
+    /// The header on its way was asked for to notice such a change.
+    pub header_check: bool,
+    /// The header was asked for before the playback session was up. A
+    /// personal app cannot read Spotify's own playlists, so a read that
+    /// failed then is asked again once the session is ready (#1643).
+    pub header_without_session: bool,
+    /// The same for the rows last asked for, by where they start: either
+    /// read can fail on its own.
+    pub items_without_session: Option<u32>,
+    /// Number of times the Web API was asked for a cover the playlist's
+    /// header lacked, since the last write here.
+    pub cover_reads: u8,
+    /// When to ask the Web API for that cover again.
+    pub cover_read_at: Option<Instant>,
 }
 
 /// A contiguous playlist prefix on disk, valid for exactly one snapshot.
@@ -1150,6 +1209,16 @@ pub struct Toast {
     pub created: Instant,
 }
 
+/// What part of a track's lyrics the view last positioned itself for, so it
+/// scrolls only when playback moves on or following is reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LyricsPosition {
+    /// Timed lyrics: the active line index, or `None` before the first line.
+    Line(Option<usize>),
+    /// Untimed lyrics: the playback position and track length last followed.
+    Clock { position_ms: u32, duration_ms: u32 },
+}
+
 /// Actions emitted while drawing and applied afterward to avoid borrow conflicts.
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -1326,6 +1395,8 @@ pub enum Action {
     SaveQueueAsPlaylist,
     /// Save a radio page's songs to a new playlist, by the seed's URI.
     SaveRadio(String),
+    /// Find out which playlists hold a song, for the heart's checklist.
+    FindInPlaylists(String),
     /// Hide a song in one of Spotify's playlists, or show it again (#779).
     SetHiddenInPlaylist {
         playlist_uri: String,
@@ -1397,7 +1468,7 @@ pub enum Action {
     /// Show or hide what friends are listening to, in the right panel.
     ToggleFriendsPanel,
     SetLyricsFullscreen(bool),
-    LyricsLineShown(Option<usize>),
+    LyricsLineShown(LyricsPosition),
     FollowLyrics,
     PauseLyricsFollow,
     RetryLyrics,

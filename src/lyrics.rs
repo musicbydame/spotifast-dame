@@ -19,8 +19,8 @@ use sha1::{Digest, Sha1};
 const API: &str = "https://lrclib.net/api";
 /// Lyrics do not change; a cached answer is good for this long.
 const CACHE_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-/// A cached "Spotify has none" is good for this long: it may be wrong, and
-/// costs a look at LRCLIB every time.
+/// A cached "none" is good for this long. Spotify's may be wrong and costs a
+/// look at LRCLIB every time; LRCLIB's changes as people upload new songs.
 const NONE_LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// A candidate this far from the playing track's length is another
 /// recording, however well the names match.
@@ -158,7 +158,7 @@ async fn fetch_from(
     query: &Query,
 ) -> Result<Option<Lyrics>> {
     let cache_path = cache_dir.join(format!("{}.json", cache_key(query)));
-    if let Some(cached) = read_cache(&cache_path) {
+    if let Some(cached) = cached(&cache_path) {
         return Ok(cached);
     }
     let result = tokio::time::timeout(LOOKUP_TIMEOUT, lookup(http, api, query))
@@ -557,7 +557,10 @@ fn strip_featuring(text: &str) -> String {
         while let Some(found) = lower[from..].find(marker) {
             let start = from + found;
             let end = start + marker.len();
-            let before = lower[..start].trim_end_matches(['-', '(']).trim_end();
+            let before = lower[..start]
+                .trim_end()
+                .trim_end_matches(['-', '('])
+                .trim_end();
             let preceded = before.len() < start && !before.is_empty();
             let followed = lower[end..]
                 .strip_prefix('.')
@@ -703,7 +706,7 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
 }
 
 /// A timestamp at the head of `text`: its milliseconds and its length.
-fn leading_stamp(text: &str) -> Option<(u32, usize)> {
+pub(crate) fn leading_stamp(text: &str) -> Option<(u32, usize)> {
     let inner = text.strip_prefix('[')?;
     let close = inner.find(']')?;
     let stamp = &inner[..close];
@@ -917,6 +920,53 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// Someone may upload a new song's words the day after it came out, so
+    /// a miss is asked again after a week while found words keep a month.
+    #[tokio::test]
+    async fn a_miss_is_asked_again_after_a_week() {
+        let http = crate::http::plain_builder().no_proxy().build().unwrap();
+        let root =
+            std::env::temp_dir().join(format!("spotifast-lyrics-week-{}", std::process::id()));
+        let path = root.join(format!("{}.json", cache_key(&outage_query())));
+        let eight_days = std::time::SystemTime::now() - Duration::from_secs(60 * 60 * 24 * 8);
+        let age = |path: &Path| {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(eight_days))
+                .unwrap();
+        };
+
+        write_cache(&path, &from_text("[00:01.00] Kept"));
+        age(&path);
+        let (api, _server) = lrclib(Vec::<String>::new()).await;
+        let kept = fetch_from(&http, &api, &root, &outage_query()).await;
+        assert_eq!(kept.unwrap().unwrap().lines[0].text, "Kept");
+
+        write_cache(&path, &None);
+        let (api, _server) = lrclib(Vec::<String>::new()).await;
+        assert_eq!(
+            fetch_from(&http, &api, &root, &outage_query())
+                .await
+                .unwrap(),
+            None,
+            "a fresh miss needs no request"
+        );
+
+        age(&path);
+        let found = answer(r#"{"plainLyrics":"Uploaded since"}"#);
+        let (api, server) = lrclib(vec![found]).await;
+        let lyrics = fetch_from(&http, &api, &root, &outage_query())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(lyrics.lines[0].text, "Uploaded since");
+        assert_eq!(server.await.unwrap(), ["/get"]);
+        assert_eq!(read_cache(&path), Some(Some(lyrics)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn a_long_retry_after_is_not_shortened_or_bypassed_by_search() {
         let http = crate::http::plain_builder().no_proxy().build().unwrap();
@@ -992,6 +1042,19 @@ mod tests {
         assert_eq!(clean_title("Hyphen - Ated"), "Hyphen - Ated");
         assert_eq!(clean_title("(Remastered)"), "(Remastered)", "never empty");
         assert_eq!(clean_title("Feat\u{200b}ure"), "Feature");
+    }
+
+    #[test]
+    fn a_featuring_after_a_dash_takes_the_dash_with_it() {
+        // Spotify writes some guests as "Title - feat. Guest". The space
+        // between the dash and the marker hid the dash from the trim, so the
+        // lookup asked LRCLIB for "Title -".
+        assert_eq!(clean_title("Song - feat. Someone"), "Song");
+        assert_eq!(clean_title("Song - ft. Someone"), "Song");
+        assert_eq!(clean_title("Song - featuring Someone"), "Song");
+        assert_eq!(clean_artist("Artist - feat. Guest"), "Artist");
+        // A dash that belongs to the title stays.
+        assert_eq!(clean_title("Hyphen - Ated feat. Someone"), "Hyphen - Ated");
     }
 
     #[test]

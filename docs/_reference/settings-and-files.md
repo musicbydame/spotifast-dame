@@ -167,6 +167,10 @@ prefix instead of requesting the same pages again. Spotifast validates the
 cache against Spotify's playlist snapshot and reported song count before
 showing it. A cache with a mismatched count is replaced by live rows even if
 its snapshot matches, so stale cached songs cannot choose the playback order.
+The saved songs show while Spotify's answer is still on its way or
+was refused, for instance by a rate limit. You can play them, as a plain list
+of the songs shown. They cannot be moved or removed, and are not saved again,
+until Spotify confirms them.
 Successful playlist edits keep that loaded prefix and save it under Spotify's
 new snapshot after all pending writes have succeeded. Pending edits remain
 visible immediately, but are not saved as confirmed playlist rows. A failed
@@ -284,7 +288,8 @@ that section directly. Loaded windows stay in memory while the page is retained;
 returning to one does not download it again. Unavailable entries keep their row
 positions. Playlist edits and refreshes invalidate other cached windows because
 their server positions may have changed. Only contiguous playlist prefixes are
-saved on disk.
+saved on disk. Liked Songs works the same way: songs read further
+down stay in memory, and the saved file holds the songs from the top.
 
 Since 0.10.0, large playlist pages no longer show a **Go to song**
 control; drag the scrollbar to reach a distant song instead. Filtering or
@@ -500,7 +505,8 @@ update badge for checking its layout. `update-aur`, `update-homebrew`,
 `update-apt`, `update-copr`, `update-nixos`, `update-deb`, `update-flatpak` and
 `update-appimage` open the update window of a copy that can't update itself,
 installed that way. `update-ready` opens it with a download ready to install,
-and `settings-updates` filters Settings down to **Update automatically**. `personal-app` shows the introduction to
+`settings-updates` filters Settings down to **Update automatically**, and
+`settings-equalizer` to the equalizer, with a preset applied. `personal-app` shows the introduction to
 registering Spotifast for a listener on a shared grant, and `slow-banner` the
 banner suggesting it when Spotify slows the shared sign-in down. `audio-key-banner` shows the banner for a song
 whose audio key Spotify refused. `audio-outputs` opens the device picker with sample audio

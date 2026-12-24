@@ -1407,8 +1407,18 @@ impl fastframe_ui::TableDelegate for SongRows<'_, '_> {
 
     fn prefetch(&mut self, rows: &fastframe_ui::TablePrefetch) {
         let view = self.view;
-        // The first row on screen the loaded windows do not cover.
-        if let Some(row) = rows
+        if view.finite.is_some() && view.table.page == Page::LikedSongs {
+            // The rows on screen first, then the ones about to be, so a
+            // scroll through the list seldom meets a row still loading.
+            let wants = |row: &usize| self.app.wants_liked_row(*row as u32);
+            self.missing = rows
+                .visible
+                .clone()
+                .find(wants)
+                .or_else(|| rows.rows.clone().find(wants))
+                .map(|row| row as u32);
+        } else if let Some(row) = rows
+            // The first row on screen the loaded windows do not cover.
             .visible
             .clone()
             .find(|&row| (view.item_index)(row).is_none() && !view.unavailable(row))
@@ -1680,12 +1690,9 @@ fn table_contents(app: &mut App, ui: &mut egui::Ui, table: Table<'_>) {
     let item_index = |row: usize| -> Option<usize> {
         if let Some(page) = finite {
             let local = row.checked_sub(table.row_offset as usize)?;
-            if local >= page.loaded_count {
-                return None;
-            }
             match page.positions {
                 Some(positions) => positions.binary_search(&local).ok(),
-                None => (local < table.items.len()).then_some(local),
+                None => (local < page.loaded_count.min(table.items.len())).then_some(local),
             }
         } else {
             entry.visible.get(row).copied()
@@ -2172,7 +2179,8 @@ fn first_shift_press(input: &mut egui::InputState, key: egui::Key) -> bool {
 /// Starts loading the covers of the rows in `near`, the rows on screen and
 /// a screenful past each edge, so a scroll finds them ready: through the
 /// same artwork loader as the covers drawn, with its limits on fetches and
-/// memory. Once for each range the table reports, not every frame.
+/// memory. Once for each range the table reports, not every frame, and
+/// not at all on a metered connection, as the queue and the Library grids.
 fn prefetch_covers(
     ui: &egui::Ui,
     app: &App,
@@ -2181,6 +2189,9 @@ fn prefetch_covers(
     item_index: &dyn Fn(usize) -> Option<usize>,
     items: &[TableItem],
 ) {
+    if app.metered() {
+        return;
+    }
     let asked_id = rows_id.with("covers-asked");
     let asked = ui.data(|data| data.get_temp::<std::ops::Range<usize>>(asked_id));
     if asked.as_ref() == Some(&near) {
@@ -2983,7 +2994,7 @@ pub fn playlist(app: &mut App, ui: &mut egui::Ui, id: &str) {
                         "Spotifast will reconnect automatically when your connection returns.",
                     ),
                 );
-            } else {
+            } else if !saved_playlist_rows(app, ui, id, &page, preview.as_deref()) {
                 widgets::skeleton_rows(ui, &app.palette, app.locale, 8);
             }
         }
@@ -3011,10 +3022,102 @@ pub fn playlist(app: &mut App, ui: &mut egui::Ui, id: &str) {
                 );
             } else {
                 widgets::error_row(ui, app, &error, Some(Page::Playlist(id.to_string())));
+                saved_playlist_rows(app, ui, id, &page, preview.as_deref());
             }
         }
     }
     app.playlist_pages.insert(id.to_string(), page);
+}
+
+/// Shows the rows saved on disk while Spotify has not yet said whether they
+/// are still the playlist's, as when it limits requests (#1075). They can be
+/// read and played, as the list of songs shown: nothing here names a place in
+/// Spotify's list, so no row can be moved or removed and no page is asked
+/// for. Returns whether there were any to show.
+fn saved_playlist_rows(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    id: &str,
+    page: &crate::model::PlaylistPage,
+    playlist: Option<&Playlist>,
+) -> bool {
+    let Some(cache) = page
+        .pending_cache
+        .as_ref()
+        .filter(|cache| !cache.items.is_empty())
+    else {
+        return false;
+    };
+    type Saved = (String, u64, u64, Arc<Vec<TableItem>>);
+    // One entry for whichever playlist is waiting: the rows are Spotify's
+    // confirmed ones a moment later.
+    let key = egui::Id::unique("saved-playlist-rows");
+    let names = app.user_names_revision;
+    let held = ui
+        .data(|data| data.get_temp::<Saved>(key))
+        .filter(|(of, generation, revision, _)| {
+            of == id && *generation == page.generation && *revision == names
+        })
+        .map(|(_, _, _, rows)| rows);
+    let items = held.unwrap_or_else(|| {
+        let (rows, _, _) = playlist_rows(
+            &cache.items,
+            0,
+            playlist.and_then(|playlist| playlist.owner.id.as_deref()),
+            playlist.map_or("", |playlist| playlist.owner_name()),
+            &app.user_names,
+        );
+        let rows = Arc::new(rows);
+        ui.data_mut(|data| {
+            data.insert_temp::<Saved>(
+                key,
+                (id.to_string(), page.generation, names, Arc::clone(&rows)),
+            );
+        });
+        rows
+    });
+    let uri = format!("spotify:playlist:{id}");
+    // Never a revision the confirmed rows use.
+    let revision = u64::MAX - page.generation;
+    let items = if app
+        .hidden_songs
+        .get(&uri)
+        .is_some_and(|songs| !songs.is_empty())
+    {
+        hidden_rows(ui, app, id, &uri, &items, revision)
+    } else {
+        items
+    };
+    table(
+        app,
+        ui,
+        Table {
+            items: &items,
+            row_offset: 0,
+            pagination: None,
+            context: RowContext::Context {
+                uri,
+                editable_playlist: None,
+            },
+            show_album: true,
+            show_cover: true,
+            show_added: items.iter().any(|(_, added_at, _)| {
+                added_at
+                    .as_deref()
+                    .is_some_and(|added| !added.starts_with("1970-01-01"))
+            }),
+            show_added_by: false,
+            show_plays: false,
+            page: Page::Playlist(id.to_string()),
+            loading: false,
+            error: None,
+            can_load_more: false,
+            filter: &page.filter,
+            items_revision: revision.wrapping_sub(app.hidden_songs_revision),
+            plays_shown_rows: true,
+        },
+    );
+    true
 }
 
 pub fn album(app: &mut App, ui: &mut egui::Ui, id: &str) {
@@ -3434,43 +3537,75 @@ fn liked_row(saved: &crate::api::models::SavedTrack) -> TableItem {
     )
 }
 
-/// A page that only adds songs after the loaded ones adds their rows to the
-/// cached rows, rather than every row being made again for each page.
-fn extend_liked_rows(app: &mut App, revision: u64, names: u64) -> Option<Arc<Vec<TableItem>>> {
+/// Liked Songs' rows and where each one shows in the list: the songs from the
+/// top, then the pages further down that were scrolled to.
+fn liked_rows(app: &mut App) -> (Arc<Vec<TableItem>>, Arc<Vec<usize>>) {
+    let page = Page::LikedSongs;
+    let revision = app.library.liked.revision;
+    let names = app.user_names_revision;
+    if let Some(items) = table_items_hit(app, &page, revision, revision, names)
+        && let Some(positions) = app.table_rows[&page].playlist_positions.clone()
+    {
+        return (items, positions);
+    }
+    if let Some(rows) = extend_liked_rows(app, revision, names) {
+        return rows;
+    }
+    let liked = &app.library.liked;
+    let from_top = liked.items.len();
+    let rows = liked.loaded().map(liked_row).collect();
+    let positions: Arc<Vec<usize>> = Arc::new(
+        (0..from_top)
+            .chain(liked.windows.iter().flat_map(|(start, items)| {
+                let start = *start as usize;
+                start..start + items.len()
+            }))
+            .collect(),
+    );
+    let items = remember_table_items(app, page.clone(), revision, revision, names, rows);
+    if let Some(cached) = app.table_rows.get_mut(&page) {
+        cached.playlist_positions = Some(Arc::clone(&positions));
+        cached.playlist_raw_count = from_top;
+    }
+    (items, positions)
+}
+
+/// The rows of Liked Songs that are loaded, and the place each has in it.
+type LikedRows = (Arc<Vec<TableItem>>, Arc<Vec<usize>>);
+
+/// A page that only adds songs after the ones from the top adds their rows to
+/// the cached rows, rather than every row being made again for each page.
+fn extend_liked_rows(app: &mut App, revision: u64, names: u64) -> Option<LikedRows> {
     let cached = app.table_rows.get(&Page::LikedSongs)?;
     if cached.user_names_revision != names || !app.liked_view_extends(cached.items_revision) {
         return None;
     }
+    let held = cached.playlist_raw_count;
+    let from_top = app.library.liked.items.len();
     let rows: Vec<TableItem> = app
         .library
         .liked
         .items
-        .get(cached.items.len()..)?
+        .get(held..)?
         .iter()
         .map(liked_row)
         .collect();
     let cached = app.table_rows.get_mut(&Page::LikedSongs)?;
-    Arc::make_mut(&mut cached.items).extend(rows);
+    let positions = cached.playlist_positions.as_mut()?;
+    Arc::make_mut(positions).splice(held..held, held..from_top);
+    let positions = Arc::clone(positions);
+    Arc::make_mut(&mut cached.items).splice(held..held, rows);
+    cached.playlist_raw_count = from_top;
     cached.generation = revision;
     cached.items_revision = revision;
     let items = Arc::clone(&cached.items);
     app.retain_table_rows(&Page::LikedSongs);
-    Some(items)
+    Some((items, positions))
 }
 
 pub fn liked(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let revision = app.library.liked.revision;
-    let names = app.user_names_revision;
-    let items =
-        if let Some(items) = table_items_hit(app, &Page::LikedSongs, revision, revision, names) {
-            items
-        } else if let Some(items) = extend_liked_rows(app, revision, names) {
-            items
-        } else {
-            let rows = app.library.liked.items.iter().map(liked_row).collect();
-            remember_table_items(app, Page::LikedSongs, revision, revision, names, rows)
-        };
+    let (items, positions) = liked_rows(app);
     if items.is_empty() && !app.network_reachable {
         widgets::empty_state(
             ui,
@@ -3567,6 +3702,14 @@ pub fn liked(app: &mut App, ui: &mut egui::Ui) {
     };
     let loading = app.library.liked.loading;
     let error = app.library.liked.error.clone();
+    let from_top = app.library.liked.items.len();
+    // The rows a whole list ends at, should Spotify have left some out of
+    // its count.
+    let slots = if app.library.liked.is_complete() {
+        from_top as u32
+    } else {
+        total
+    };
     let can_load_more = app.library.liked.can_load_more();
     let _ = &palette;
     table(
@@ -3575,7 +3718,11 @@ pub fn liked(app: &mut App, ui: &mut egui::Ui) {
         Table {
             items: &items,
             row_offset: 0,
-            pagination: None,
+            pagination: app.library.liked.total.map(|_| TablePagination {
+                total: slots,
+                loaded_count: from_top,
+                positions: Some(&positions),
+            }),
             context,
             show_album: true,
             show_cover: true,
@@ -4222,6 +4369,114 @@ mod tests {
             Some("spotify:track:large-2"),
             "the played index must point at the clicked song"
         );
+    }
+
+    /// While Spotify limits requests the header does not come, but the songs
+    /// saved on disk are known: they show, and play as the list shown, and
+    /// nothing about them can be edited (#1075).
+    #[test]
+    fn saved_rows_show_while_spotify_has_not_confirmed_the_playlist() {
+        for playlist_state in [
+            Loadable::Loading,
+            Loadable::Failed("Spotify is limiting requests".into()),
+        ] {
+            let mut app = test_app();
+            app.backend.set_offline(true);
+            app.network_reachable = true;
+            let items = make_large_tracks(3)
+                .into_iter()
+                .map(|(item, _, _)| crate::api::models::PlaylistItem {
+                    item: Some(item),
+                    ..Default::default()
+                })
+                .collect();
+            app.playlist_pages.insert(
+                "waiting".into(),
+                PlaylistPage {
+                    generation: 3,
+                    playlist: playlist_state,
+                    pending_cache: Some(crate::model::PlaylistCache {
+                        snapshot: "saved".into(),
+                        items,
+                        total: 60,
+                        next_offset: Some(3),
+                        appendable: true,
+                    }),
+                    ..Default::default()
+                },
+            );
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            theme::install(&ctx);
+            let frame = |app: &mut App, events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(900.0, 1000.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .animated(false)
+                            .show(ui, |ui| playlist(app, ui, "waiting"));
+                    },
+                );
+                output.textures_delta.clear();
+                output.platform_output.accesskit_update.unwrap()
+            };
+            frame(&mut app, vec![]);
+            let tree = frame(&mut app, vec![]);
+            let last = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label().is_some_and(|label| {
+                        label.starts_with("Play Nested metadata song 2 with a longer title,")
+                    })
+                })
+                .expect("the saved song's row")
+                .0;
+            assert!(
+                !app.actions.iter().any(|action| matches!(
+                    action,
+                    Action::LoadMore(_) | Action::LoadWindow { .. }
+                )),
+                "saved rows ask for no page"
+            );
+            app.actions.clear();
+            frame(
+                &mut app,
+                vec![egui::Event::AccessKitActionRequest(
+                    egui::accesskit::ActionRequest {
+                        action: egui::accesskit::Action::Click,
+                        target_tree: egui::accesskit::TreeId::ROOT,
+                        target_node: last,
+                        data: None,
+                    },
+                )],
+            );
+            assert!(
+                app.actions.iter().any(|action| matches!(
+                    action,
+                    Action::PlayFromRow {
+                        context: RowContext::View {
+                            uris,
+                            context_uri,
+                            editable_playlist: None,
+                        },
+                        index: 2,
+                        ..
+                    } if uris.len() == 3 && context_uri == "spotify:playlist:waiting"
+                )),
+                "a row plays the songs shown"
+            );
+            let page = &app.playlist_pages["waiting"];
+            assert!(page.pending_cache.is_some(), "still unconfirmed");
+            assert!(page.items.items.is_empty());
+        }
     }
 
     /// A playlist that grows while songs are hidden must remark the rows:

@@ -9,6 +9,12 @@ under **Playing next**, are the songs you queued yourself. Below them,
 under **Next up**, are the songs that come next in whatever playlist or
 album is playing. Your songs always play first.
 
+For the first three seconds of a song on this computer, **Previous**
+can show the song behind it as soon as you press the button. Spotifast
+uses up to 20 songs from the built-in player's history, including when
+you press Previous several times quickly. Pressing it again at the
+oldest song keeps that song shown. The player still decides what plays.
+
 Above both, **Playing from** names where the playing song came from: the
 playlist, album, artist, or podcast, which opens when clicked, Liked
 Songs, or a radio named after the song, playlist, album, or artist it is
@@ -36,6 +42,8 @@ loaded, it requests playlist position zero. A page loaded from the middle
 never becomes the beginning. This keeps the full Spotify playlist context;
 the app does not replace it with a shortened list of loaded songs. A request
 waiting for local playback to reconnect keeps the song chosen at the click.
+With Shuffle on, a collection can start at any of its songs, also while only
+its first rows have loaded.
 
 Sorted and filtered views omit unavailable songs, and local files the local
 files folder does not hold, from their playback requests. The displayed rows keep their positions, and selecting a
