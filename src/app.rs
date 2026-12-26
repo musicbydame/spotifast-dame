@@ -421,6 +421,97 @@ pub struct NowPlaying {
     pub resuming: bool,
 }
 
+/// A timer lasts for this app session only. Track-end timers follow playback
+/// position, so pausing and seeking adjust their deadline.
+#[derive(Clone, Debug)]
+pub(crate) enum SleepTimer {
+    Deadline(Instant),
+    Track {
+        uri: String,
+        sequence: Option<u64>,
+        end: Option<Instant>,
+    },
+}
+
+fn advance_sleep_timer(
+    timer: SleepTimer,
+    now: Instant,
+    playback: Option<&NowPlaying>,
+    current_sequence: Option<u64>,
+) -> (Option<SleepTimer>, bool) {
+    match timer {
+        SleepTimer::Deadline(end) if now >= end => (None, true),
+        SleepTimer::Deadline(end) => (Some(SleepTimer::Deadline(end)), false),
+        SleepTimer::Track { uri, sequence, end } => match playback {
+            None => (
+                Some(SleepTimer::Track {
+                    uri,
+                    sequence,
+                    end: None,
+                }),
+                false,
+            ),
+            Some(track)
+                if track.uri != uri
+                    || sequence.zip(current_sequence).is_some_and(|(a, b)| a != b) =>
+            {
+                // A transition at the predicted end has already started the
+                // next song. A change earlier than that cancels the timer.
+                (
+                    None,
+                    end.is_some_and(|end| {
+                        end.saturating_duration_since(now) <= Duration::from_millis(250)
+                    }),
+                )
+            }
+            Some(track) if track.loading => (Some(SleepTimer::Track { uri, sequence, end }), false),
+            Some(track) if !track.playing || track.duration_ms == 0 => (
+                Some(SleepTimer::Track {
+                    uri,
+                    sequence: sequence.or(current_sequence),
+                    end: None,
+                }),
+                false,
+            ),
+            Some(track) => {
+                let remaining = track.duration_ms.saturating_sub(track.position_ms);
+                // A remote Repeat One can report the same URI near position
+                // zero before we inspect the old deadline. Its position should
+                // be no further into the new play than the time past that end.
+                let remote_repeat_at_end = !track.local
+                    && track.repeat == RepeatMode::Track
+                    && end.is_some_and(|end| {
+                        now.checked_duration_since(end).is_some_and(|past_end| {
+                            u128::from(track.position_ms) <= past_end.as_millis()
+                        })
+                    });
+                if remaining == 0 || remote_repeat_at_end {
+                    (None, true)
+                } else {
+                    let end = now + Duration::from_millis(u64::from(remaining));
+                    (
+                        Some(SleepTimer::Track {
+                            uri,
+                            sequence: sequence.or(current_sequence),
+                            end: Some(end),
+                        }),
+                        false,
+                    )
+                }
+            }
+        },
+    }
+}
+
+fn sleep_track_wait(end: Instant, now: Instant, loading: bool) -> Duration {
+    let wait = end.saturating_duration_since(now);
+    if loading && wait.is_zero() {
+        Duration::from_millis(250)
+    } else {
+        wait
+    }
+}
+
 /// What Soloist's state does to the window: see `App::soloist_view`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SoloistView {
@@ -441,6 +532,19 @@ struct PendingAlbumQueue {
     target: Target,
     offset: u32,
     tracks: Vec<Track>,
+}
+
+struct PendingAlbumAdd {
+    album_id: String,
+    album: Album,
+    target: AlbumAddTarget,
+    offset: u32,
+    tracks: Vec<Track>,
+}
+
+struct PendingPrereleaseAdd {
+    uri: String,
+    target: AlbumAddTarget,
 }
 
 struct PendingQueueAdd {
@@ -822,6 +926,11 @@ pub struct App {
 
     pub library: Library,
     liked_songs: crate::liked::LikedSongs,
+    /// Only an artist's page asked for the Liked Songs cache being read, so
+    /// once it is here one request checks it; nothing reads the rest.
+    liked_check_only: bool,
+    liked_artist_counts: HashMap<String, usize>,
+    liked_artist_counts_rev: u64,
     liked_recheck_at: Option<Instant>,
     pub home: HomeData,
     /// Local play history. See [`crate::history`].
@@ -874,6 +983,12 @@ pub struct App {
     pub audiobook_shows: HashSet<String>,
     /// Saved shows already asked about.
     audiobooks_requested: HashSet<String>,
+    /// Episodes only a podcast's paying subscribers can play, which this
+    /// account does not subscribe to (#1361). They show a lock and do not
+    /// start, since librespot is refused their audio key.
+    pub subscriber_only_episodes: HashSet<String>,
+    /// Episodes already asked about.
+    episode_access_requested: HashSet<String>,
     /// Headers the streaming session read for library playlists the Web API
     /// listed blank, by playlist id, so a reloaded list fills at once.
     playlist_headers: HashMap<String, Playlist>,
@@ -979,6 +1094,11 @@ pub struct App {
     /// loaded, and whether it shuffles first; it starts once they arrive
     /// (see `wait_for_liked_songs`).
     liked_play_wait: Option<(PlayRequest, bool)>,
+    /// Liked Songs has been played on Soloist, so its pages keep loading
+    /// behind the song until there is a full list for the next play.
+    liked_fill: bool,
+    /// Why Soloist's device could not be verified, as last logged.
+    soloist_unverified: Option<String>,
     /// Last list, or song on its own, sent to local playback: what autoplay
     /// asks Spotify to follow when it ends with nothing after it (see
     /// `autoplay_list`).
@@ -1032,6 +1152,7 @@ pub struct App {
     menu_picks: Vec<crate::mac_menu::MenuCommand>,
     /// Playback snapshot for the current frame, built once per redraw.
     frame_now: Option<NowPlaying>,
+    pub(crate) sleep_timer: Option<SleepTimer>,
     pub sign_in_url: Option<String>,
     /// The verified personal Web API application, when acceleration is ready.
     pub web_app: Option<String>,
@@ -1105,6 +1226,11 @@ pub struct App {
     /// A requested start whose effect on the manual queue is already applied.
     /// Context loads keep it; explicit skips consume their rows immediately.
     queue_start_pending: Option<Target>,
+    /// Counts each time `queue_start_pending` is set, so a dropped held
+    /// play clears only the marker it set itself.
+    queue_start_mark: u64,
+    /// `queue_start_mark` when the held `queued_play` was started.
+    queued_play_mark: u64,
     pub playlist_busy: bool,
     pub quit_requested: bool,
     /// Wheel step, Linux touchpad scale and glide, and the axis a gesture
@@ -1129,6 +1255,9 @@ pub struct App {
     /// albums and artists in `play_count_reads`, and each of those artists'
     /// monthly listeners by artist URI.
     pub play_counts: HashMap<String, u64>,
+    /// Songs of the albums in `play_count_reads` that Spotify says this
+    /// account cannot play, by the album's own track URI.
+    album_unplayable: HashSet<String>,
     /// Albums and artists whose play counts were asked for, by URI.
     pub play_count_reads: HashMap<String, PlayCountRead>,
     artist_metadata_reads: HashMap<String, ArtistMetadataRead>,
@@ -1158,8 +1287,11 @@ pub struct App {
     /// Queue additions shown before Spotify confirms them, with request time.
     pending_queue_adds: Vec<PendingQueueAdd>,
     pending_album_queues: HashMap<u64, PendingAlbumQueue>,
+    pending_album_adds: HashMap<u64, PendingAlbumAdd>,
+    pending_prerelease_adds: HashMap<u64, PendingPrereleaseAdd>,
     pending_queue_batches: HashMap<u64, Target>,
     album_queue_serial: u64,
+    album_playlist_add_serial: u64,
     /// The latest `play-search` command. Its answer plays only while this
     /// still names it: a newer search or anything the user started since
     /// takes precedence over a search that finishes late.
@@ -1685,6 +1817,9 @@ impl App {
             window_title: String::new(),
             library: Library::default(),
             liked_songs: crate::liked::LikedSongs::default(),
+            liked_check_only: false,
+            liked_artist_counts: HashMap::new(),
+            liked_artist_counts_rev: u64::MAX,
             liked_recheck_at: None,
             home: HomeData::default(),
             plays,
@@ -1720,6 +1855,8 @@ impl App {
             album_types_requested: HashSet::new(),
             audiobook_shows: HashSet::new(),
             audiobooks_requested: HashSet::new(),
+            subscriber_only_episodes: HashSet::new(),
+            episode_access_requested: HashSet::new(),
             playlist_headers: HashMap::new(),
             playlist_headers_requested: HashSet::new(),
             confirmed_ep_albums: HashSet::new(),
@@ -1776,6 +1913,8 @@ impl App {
             gone_device_check: None,
             waking_device: None,
             liked_play_wait: None,
+            liked_fill: false,
+            soloist_unverified: None,
             local_list: None,
             pending_transfer_to: None,
             remote_recheck_at: None,
@@ -1804,6 +1943,7 @@ impl App {
             #[cfg(test)]
             menu_picks: Vec::new(),
             frame_now: None,
+            sleep_timer: None,
             sign_in_url: None,
             web_app: None,
             shared_grant: false,
@@ -1838,6 +1978,8 @@ impl App {
             last_now_playing_uri: None,
             last_now_playing_sequence: 0,
             queue_start_pending: None,
+            queue_start_mark: 0,
+            queued_play_mark: 0,
             playlist_busy: false,
             quit_requested: false,
             scrolling: fastframe_scroll::Scrolling::default(),
@@ -1850,6 +1992,7 @@ impl App {
                 .collect(),
             user_names: HashMap::new(),
             play_counts: HashMap::new(),
+            album_unplayable: HashSet::new(),
             play_count_reads: HashMap::new(),
             artist_prereleases: HashMap::new(),
             artist_metadata_reads: HashMap::new(),
@@ -1872,8 +2015,11 @@ impl App {
             manual_queue: Vec::new(),
             pending_queue_adds: Vec::new(),
             pending_album_queues: HashMap::new(),
+            pending_album_adds: HashMap::new(),
+            pending_prerelease_adds: HashMap::new(),
             pending_queue_batches: HashMap::new(),
             album_queue_serial: 0,
+            album_playlist_add_serial: 0,
             play_search_serial: 0,
             last_album_queue: None,
             rootlist: Vec::new(),
@@ -2746,7 +2892,15 @@ impl App {
         if now.is_episode {
             return None;
         }
-        if let Some(track) = now.id.as_deref().and_then(|id| self.track_cache.get(id)) {
+        // The cache answers by the Spotify track id, and a local file's id
+        // is its URI's duration, so a hit only counts when it is this very
+        // song; another file of the same length must not stand in.
+        let cached = now
+            .id
+            .as_deref()
+            .and_then(|id| self.track_cache.get(id))
+            .filter(|cached| cached.answers_to(&now.uri));
+        if let Some(track) = cached {
             return Some(PlayableItem::Track(track.clone()));
         }
         // The album and art go along, so a playlist row added from the
@@ -2899,11 +3053,13 @@ impl App {
         if self.local.is_active() && self.local_transfer_sequence != Some(self.local.track_sequence)
         {
             let track = self.local.track.as_ref()?;
-            let cached = track
-                .uri
-                .rsplit(':')
-                .next()
-                .and_then(|id| self.track_cache.get(id));
+            // The cache answers by the Spotify track id, the URI's last
+            // segment. A local URI's last segment is a duration, so a hit
+            // only counts when it is this very song; another file of the
+            // same length must not stand in.
+            let cached = util::uri_id(&track.uri)
+                .and_then(|id| self.track_cache.get(id))
+                .filter(|cached| cached.answers_to(&track.uri));
             // Playback already carries artist IDs. Keep those links available
             // while the Web API is loading (or its cached credits have no IDs).
             let artists = if track.artists.iter().any(|artist| artist.id.is_some()) {
@@ -2929,7 +3085,8 @@ impl App {
                 album_name: track.album.clone(),
                 album_id: cached
                     .and_then(|cached| cached.album.as_ref())
-                    .map(|album| album.id.clone()),
+                    .map(|album| album.id.clone())
+                    .filter(|id| !id.is_empty()),
                 show_id: None,
                 art_url: track.art_url.clone().or_else(|| self.local_art(&track.uri)),
                 art_small: track
@@ -3085,7 +3242,13 @@ impl App {
     }
 
     fn cached_track_preview(&self, uri: &str, position_ms: u32) -> Option<NowPlaying> {
-        let track = self.track_cache.get(util::uri_id(uri)?)?;
+        // The cache answers by the Spotify track id, and a local URI's
+        // id is its duration, so a hit only counts when it is this very
+        // song; another file of the same length must not stand in.
+        let track = self
+            .track_cache
+            .get(util::uri_id(uri)?)
+            .filter(|cached| cached.answers_to(uri))?;
         Some(NowPlaying {
             local: true,
             device_name: None,
@@ -3168,6 +3331,23 @@ impl App {
         self.pending_fresh() && !self.pending_play_keys.is_empty()
     }
 
+    /// Whether a play waits for this computer's player or Soloist to connect.
+    pub(crate) fn play_held(&self) -> bool {
+        self.queued_play.is_some()
+    }
+
+    /// Puts the demo in the state of a restored song that is playing while
+    /// another play waits for the engine, for the player bar's capture.
+    #[cfg(feature = "demo")]
+    pub(crate) fn demo_hold_play(&mut self) {
+        let uri = self
+            .now_playing()
+            .map(|now| now.uri)
+            .unwrap_or_else(|| "spotify:track:pending".into());
+        self.queued_play = Some(PlayRequest::tracks(vec![uri.clone()]));
+        self.set_play_pending(vec![uri]);
+    }
+
     fn pending_fresh(&self) -> bool {
         // A request queued behind a connecting engine stays pending for as
         // long as the engine may take; an ordinary request times out fast.
@@ -3187,6 +3367,19 @@ impl App {
     fn clear_play_pending(&mut self) {
         self.pending_play_keys.clear();
         self.pending_play_at = None;
+    }
+
+    /// A pause cancels a play still waiting for the engine, along with the
+    /// preview that echoed it, so nothing starts when the engine connects.
+    fn cancel_queued_play(&mut self) {
+        if self.queued_play.take().is_some() {
+            self.intent_track = None;
+            self.assumed_context = None;
+            self.queue_start_pending = None;
+            self.resume_load = None;
+            self.soloist_resume = false;
+            self.clear_play_pending();
+        }
     }
 
     /// The artwork width to ask Spotify for, for art drawn `points` wide on
@@ -3720,6 +3913,9 @@ impl App {
                 } => self.receive_play_counts(uri, generation, result),
                 Event::AudiobookShows(uris) => {
                     self.audiobook_shows.extend(uris);
+                }
+                Event::SubscriberOnlyEpisodes(uris) => {
+                    self.subscriber_only_episodes.extend(uris);
                 }
                 Event::PlaylistHeader(header) => {
                     self.learn_blend_members(&header.blend_members);
@@ -4370,6 +4566,16 @@ impl App {
                     self.load_more(Page::LikedSongs);
                 }
             }
+            Page::ArtistLikedSongs(id) => {
+                self.check_liked_songs();
+                if self
+                    .artist_pages
+                    .get(&id)
+                    .is_none_or(|page| page.artist.needs_load())
+                {
+                    self.ensure_loaded(Page::Artist(id));
+                }
+            }
             Page::Albums => {
                 if !self.library.albums.loaded_once || self.library.albums.error.is_some() {
                     self.library.albums.error = None;
@@ -4446,6 +4652,8 @@ impl App {
                         }
                     }
                     self.ensure_loaded(Page::Artist(id));
+                } else {
+                    self.check_liked_songs();
                 }
             }
             Page::Show(id) => {
@@ -4493,6 +4701,9 @@ impl App {
         self.local_history = Default::default();
         // A held Liked Songs play belongs to the signed-out account.
         self.liked_play_wait = None;
+        self.liked_fill = false;
+        self.liked_artist_counts.clear();
+        self.liked_artist_counts_rev = u64::MAX;
         self.pending_remote_volume = None;
         self.settled_remote_volume = None;
         self.chosen_repeat = None;
@@ -4502,6 +4713,8 @@ impl App {
         self.local_transfer_sequence = None;
         self.queue_start_pending = None;
         self.pending_album_queues.clear();
+        self.pending_album_adds.clear();
+        self.pending_prerelease_adds.clear();
         self.pending_queue_batches.clear();
         self.last_album_queue = None;
         self.cover_uploads.clear();
@@ -4555,12 +4768,15 @@ impl App {
         self.artist_prereleases.clear();
         self.artist_metadata_reads.clear();
         self.play_counts.clear();
+        self.album_unplayable.clear();
         self.play_count_reads.clear();
         self.play_count_generation = self.play_count_generation.wrapping_add(1);
         self.show_pages.clear();
         self.album_types_requested.clear();
         self.audiobook_shows.clear();
         self.audiobooks_requested.clear();
+        self.subscriber_only_episodes.clear();
+        self.episode_access_requested.clear();
         self.playlist_headers.clear();
         self.playlist_headers_requested.clear();
         self.confirmed_ep_albums.clear();
@@ -4984,7 +5200,14 @@ impl App {
         let Some(id) = util::uri_id(uri) else {
             return;
         };
-        if self.track_cache.contains_key(id) {
+        // A local URI's id is its duration, so the entry under it may be
+        // another song of the same length: keep it only while it is this
+        // very song, and let the row found below replace it otherwise.
+        if self
+            .track_cache
+            .get(id)
+            .is_some_and(|cached| cached.answers_to(uri))
+        {
             // Another list may have cached it without its album. Give it this
             // one only when the album lists the song: a queued or resumed
             // song can play under an album it is not on.
@@ -5327,6 +5550,7 @@ impl App {
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
+        self.tick_sleep_timer(Instant::now());
         self.poll_custom_themes(ctx);
         self.retry_soloist_when_due(ctx);
         self.apply_soloist_prefs_when_due(ctx);
@@ -7386,6 +7610,12 @@ impl App {
         }
         if !home.podcasts_answered && home.podcasts.is_empty() {
             home.podcasts = cached.podcasts;
+            let uris: Vec<String> = home
+                .podcasts
+                .iter()
+                .flat_map(|(_, episodes)| episodes.iter().map(|episode| episode.uri.clone()))
+                .collect();
+            self.request_episode_access(uris);
         }
         if matches!(self.page(), Page::TopSongs) {
             let idx = self.home.top_period.index();
@@ -7474,7 +7704,16 @@ impl App {
                 }
             }
             Page::Search => {}
-            Page::LikedSongs => self.ensure_liked_songs(),
+            Page::LikedSongs => {
+                self.ensure_liked_songs();
+                // An artist's page may have left a sorted list half loaded.
+                if self.liked_songs.cache_checked
+                    && self.table_sorts.contains_key(&Page::LikedSongs)
+                    && self.library.liked.error.is_none()
+                {
+                    self.load_more(Page::LikedSongs);
+                }
+            }
             Page::Albums => {
                 if self.network_reachable && !self.library.albums.loaded_once {
                     self.load_more(Page::Albums);
@@ -7576,6 +7815,7 @@ impl App {
                 }
             }
             Page::Artist(id) => {
+                self.check_liked_songs();
                 let page = self.artist_pages.entry(id.clone()).or_default();
                 if self.network_reachable {
                     if page.artist.needs_load() {
@@ -7592,6 +7832,17 @@ impl App {
                             .api(ApiRequest::RelatedArtists { id: id.clone() });
                     }
                     self.request_contains(vec![format!("spotify:artist:{id}")]);
+                }
+            }
+            Page::ArtistLikedSongs(id) => {
+                self.check_liked_songs();
+                self.refresh_changed_liked_songs();
+                if self
+                    .artist_pages
+                    .get(&id)
+                    .is_none_or(|page| page.artist.needs_load())
+                {
+                    self.ensure_loaded(Page::Artist(id));
                 }
             }
             Page::Show(id) => {
@@ -8028,7 +8279,14 @@ impl App {
             return;
         }
         match page {
-            Page::LikedSongs => {
+            // Rows that may have moved are checked before more join them.
+            Page::ArtistLikedSongs(_)
+                if !self.liked_songs.cache_checked || !self.liked_songs.current() =>
+            {
+                self.check_liked_songs();
+                self.refresh_changed_liked_songs();
+            }
+            Page::LikedSongs | Page::ArtistLikedSongs(_) => {
                 if !self.liked_songs.cache_checked {
                     self.ensure_liked_songs();
                 } else if let Some(offset) = self.liked_songs.request_offset() {
@@ -8402,7 +8660,15 @@ impl App {
                 self.load_new_releases();
                 self.load_new_release_page(true);
             }
-            Page::LikedSongs => {
+            // Trying a failed page again keeps the rows already here.
+            Page::ArtistLikedSongs(_)
+                if self.library.liked.error.is_some() && self.network_reachable =>
+            {
+                self.library.liked.error = None;
+                self.load_more(page);
+                return;
+            }
+            Page::LikedSongs | Page::ArtistLikedSongs(_) => {
                 self.refresh_liked_songs();
                 return;
             }
@@ -8551,6 +8817,10 @@ impl App {
     /// rows as a fresh list instead used to take seconds, threw the
     /// context away, and left Spotify's copy of the queue to reappear.
     fn play_queue_item(&mut self, index: usize, uri: String) {
+        if self.is_subscriber_only(&uri) {
+            self.subscriber_only_notice();
+            return;
+        }
         self.resume_load = None;
         if self.resume_only() {
             // Nothing is playing anywhere, so there is no live queue to
@@ -8609,7 +8879,7 @@ impl App {
             }
         }
         self.expect_track(uri.clone(), 0);
-        self.queue_start_pending = Some(self.target());
+        self.mark_queue_start(self.target());
         self.set_play_pending(vec![uri]);
         self.optimistic_playing = Some((true, Instant::now()));
         match self.target() {
@@ -8867,10 +9137,20 @@ impl App {
         if let Some(track) = track
             && let Some(id) = util::uri_id(&uri)
         {
+            // A local URI's id is its duration, so the entry here may be
+            // another song of the same length: the row being played now
+            // replaces it, so the song's preview stays findable.
+            if self
+                .track_cache
+                .get(id)
+                .is_some_and(|cached| !cached.answers_to(&uri))
+            {
+                self.track_cache.remove(id);
+            }
             self.track_cache.entry(id.to_owned()).or_insert(track);
         }
         self.consume_manual_queue_head(&uri);
-        self.queue_start_pending = Some(self.target());
+        self.mark_queue_start(self.target());
         self.expect_track(uri, 0);
     }
 
@@ -9205,6 +9485,14 @@ impl App {
             Ok(data) => {
                 let nothing = data.play_counts.is_empty();
                 self.play_counts.extend(data.play_counts);
+                // An upcoming album's songs cannot play until it is out, which
+                // says nothing of this account, and it is not read again then.
+                let upcoming = util::uri_id(&uri)
+                    .and_then(|id| self.album_pages.get(id))
+                    .is_some_and(|page| page.prerelease.is_some());
+                if !upcoming {
+                    self.album_unplayable.extend(data.unplayable);
+                }
                 if songs {
                     PlayCountRead::Answered
                 } else if artist && nothing {
@@ -9217,7 +9505,30 @@ impl App {
             }
             Err(_) => PlayCountRead::Failed(Instant::now()),
         };
+        if !artist && let Some(id) = util::uri_id(&uri) {
+            self.fill_album_availability(id);
+        }
         self.play_count_reads.insert(uri, read);
+    }
+
+    /// Grey out the songs of album page `id` that Spotify said this account
+    /// cannot play, whichever of the songs and that answer arrives first.
+    /// Rows that already say are left alone.
+    fn fill_album_availability(&mut self, id: &str) {
+        let Some(page) = self.album_pages.get_mut(id) else {
+            return;
+        };
+        let mut changed = false;
+        let tracks = page.tracks.windows.values_mut().flatten();
+        for track in page.tracks.items.iter_mut().chain(tracks) {
+            if track.is_playable.is_none() && self.album_unplayable.contains(&track.uri) {
+                track.is_playable = Some(false);
+                changed = true;
+            }
+        }
+        if changed {
+            page.tracks.revision = page.tracks.revision.wrapping_add(1);
+        }
     }
 
     fn request_album_types<'a>(&mut self, albums: impl IntoIterator<Item = &'a Album>) {
@@ -9591,6 +9902,14 @@ impl App {
                     if changed || due {
                         self.request_account_caches();
                     }
+                    // The signed-in account is an adder on every playlist
+                    // it edits. Seed its name and picture so a row added
+                    // optimistically resolves them without a later lookup.
+                    self.set_user_name(user.id.clone(), Some(user.name().to_string()));
+                    self.set_user_image(
+                        user.id.clone(),
+                        pick_image(&user.images, 64).map(str::to_owned),
+                    );
                     self.user = Some(user);
                     let page = self.page().clone();
                     self.ensure_loaded(page);
@@ -9633,6 +9952,7 @@ impl App {
                     matches!(&result, Err(crate::api::ApiError::QuotaExhausted));
                 self.devices_failure = result.as_ref().err().map(DeviceReadFailure::from_error);
                 self.devices_failed_at = result.as_ref().err().map(|_| Instant::now());
+                let listed = result.as_ref().ok().map(Vec::len);
                 match result {
                     Ok(devices) => {
                         self.devices = devices;
@@ -9697,6 +10017,7 @@ impl App {
                         ),
                     },
                 }
+                self.log_unverified_soloist(listed);
             }
             ApiResponse::PlaybackState { seq, result } => {
                 if seq != self.remote_poll_seq {
@@ -10646,13 +10967,27 @@ impl App {
                         items,
                         position,
                         duplicate_uris,
+                        duplicate_check_complete: true,
                     });
                 }
                 Err(error) => {
-                    // A failed read must not take away an edit the account is
-                    // still allowed to make. The write reports its own error.
                     log::debug!("could not check playlist for duplicates: {error}");
-                    self.add_to_playlist_now(playlist_id, playlist_name, items, position);
+                    let duplicate_uris = self.cached_playlist_duplicates(&playlist_id, &items);
+                    if duplicate_uris.is_empty() {
+                        // Preserve the fallback when no duplicate is known.
+                        // The write reports its own error.
+                        self.add_to_playlist_now(playlist_id, playlist_name, items, position);
+                    } else {
+                        self.playlist_busy = false;
+                        self.confirm_duplicates(Dialog::ConfirmPlaylistDuplicates {
+                            playlist_id,
+                            playlist_name,
+                            items,
+                            position,
+                            duplicate_uris,
+                            duplicate_check_complete: false,
+                        });
+                    }
                 }
             },
             ApiResponse::PlaylistItemsChanged {
@@ -10724,16 +11059,35 @@ impl App {
                 result,
             } => match result {
                 Ok(()) => {
-                    self.settle_playlist_edit(&format!("spotify:playlist:{id}"), true);
-                    self.saved
-                        .insert(format!("spotify:playlist:{id}"), followed);
+                    let uri = format!("spotify:playlist:{id}");
+                    // A deleted playlist has nothing left to show. One only
+                    // taken out of the library still plays and can be added
+                    // back from its page, so the page stays. Delete is
+                    // offered only on the listener's own playlists, and its
+                    // removal edit tells so even before the page has loaded.
+                    let deleted_here = self
+                        .library
+                        .playlists_edits
+                        .iter()
+                        .any(|edit| edit.uri == uri && edit.added.is_none());
+                    let owned = self
+                        .playlist_pages
+                        .get(&id)
+                        .and_then(|page| page.playlist.get())
+                        .is_some_and(|playlist| {
+                            self.user_id().is_some_and(|user| playlist.owned_by(user))
+                        });
+                    self.settle_playlist_edit(&uri, true);
+                    self.saved.insert(uri, followed);
                     self.toast(if followed {
                         gettext(self.locale, "Added to Your Library")
                     } else {
                         gettext(self.locale, "Removed from Your Library")
                     });
                     self.load_playlists();
-                    if !followed && matches!(self.page(), Page::Playlist(current) if *current == id)
+                    if !followed
+                        && (deleted_here || owned)
+                        && matches!(self.page(), Page::Playlist(current) if *current == id)
                     {
                         self.open(Page::Home);
                     }
@@ -10779,6 +11133,17 @@ impl App {
                             jiff::Timestamp::now().as_second(),
                         );
                     }
+                    // A check made for an artist's page fails quietly; the
+                    // next page to need these songs asks again.
+                    Err(_)
+                        if self.liked_songs.checking()
+                            && !matches!(
+                                self.page(),
+                                Page::LikedSongs | Page::ArtistLikedSongs(_)
+                            ) =>
+                    {
+                        self.liked_songs.cancel_refresh();
+                    }
                     Err(error) => self
                         .liked_songs
                         .fail(friendly_api_error(self.locale, &error)),
@@ -10789,9 +11154,18 @@ impl App {
                     if self.liked_songs.take_moved() && self.network_reachable {
                         self.refresh_liked_songs();
                     }
+                    self.refresh_changed_liked_songs();
                     self.replay_liked_play();
                 }
-                if succeeded && (more || self.table_sorts.contains_key(&Page::LikedSongs)) {
+                // A sorted list needs every song. An artist's pages go on
+                // only for the list open there; Liked Songs goes on with its
+                // own once it is opened again.
+                let sorted = match self.page() {
+                    Page::Artist(_) => false,
+                    page @ Page::ArtistLikedSongs(_) => self.table_sorts.contains_key(page),
+                    _ => self.table_sorts.contains_key(&Page::LikedSongs),
+                };
+                if succeeded && (more || sorted || self.liked_fill_wanted()) {
                     self.load_more(Page::LikedSongs);
                 }
                 if more {
@@ -10885,6 +11259,12 @@ impl App {
                     if !complete {
                         self.home.podcasts_asked = None;
                     }
+                    self.request_episode_access(
+                        podcasts
+                            .iter()
+                            .flat_map(|(_, episodes)| episodes.iter().map(|e| e.uri.clone()))
+                            .collect(),
+                    );
                     self.home.podcasts = podcasts;
                     self.home.podcasts_answered = true;
                     self.store_home_cache();
@@ -10904,6 +11284,12 @@ impl App {
                     for item in &page.items {
                         self.saved.insert(item.episode.uri.clone(), true);
                     }
+                    self.request_episode_access(
+                        page.items
+                            .iter()
+                            .map(|item| item.episode.uri.clone())
+                            .collect(),
+                    );
                     self.library.episodes.absorb(offset, page);
                 }
                 Err(error) => self
@@ -10914,6 +11300,7 @@ impl App {
             ApiResponse::SavedChanged {
                 uris,
                 saved,
+                done,
                 result,
             } => {
                 let current_uris: Vec<String> = uris
@@ -10930,28 +11317,35 @@ impl App {
                         self.saved_writes.remove(uri);
                     }
                 }
-                match result {
-                    Ok(()) => {
-                        for uri in &current_uris {
-                            self.set_saved_state(uri.clone(), saved);
-                            match util::uri_kind(uri) {
-                                Some("track") => {
-                                    if self.liked_songs.intent(uri).is_some() {
-                                        self.liked_songs.confirm(uri, saved, true);
-                                    } else if !saved {
-                                        self.library.liked.retain(|item| item.track.uri != *uri);
-                                        if let Some(total) = self.library.liked.total.as_mut() {
-                                            *total = total.saturating_sub(1);
-                                        }
-                                    }
+                // Batches Spotify took before one failed stay changed.
+                let taken: HashSet<&String> = uris.iter().take(done).collect();
+                for uri in &current_uris {
+                    if result.is_err() && !taken.contains(uri) {
+                        self.set_saved_state(uri.clone(), !saved);
+                        self.liked_songs.confirm(uri, saved, false);
+                        continue;
+                    }
+                    self.set_saved_state(uri.clone(), saved);
+                    match util::uri_kind(uri) {
+                        Some("track") => {
+                            if self.liked_songs.intent(uri).is_some() {
+                                self.liked_songs.confirm(uri, saved, true);
+                            } else if !saved {
+                                self.library.liked.retain(|item| item.track.uri != *uri);
+                                if let Some(total) = self.library.liked.total.as_mut() {
+                                    *total = total.saturating_sub(1);
                                 }
-                                Some("album") => self.library.albums.reset(),
-                                Some("artist") => self.library.artists.reset(),
-                                Some("show") => self.library.shows.reset(),
-                                Some("episode") => self.library.episodes.reset(),
-                                _ => {}
                             }
                         }
+                        Some("album") => self.library.albums.reset(),
+                        Some("artist") => self.library.artists.reset(),
+                        Some("show") => self.library.shows.reset(),
+                        Some("episode") => self.library.episodes.reset(),
+                        _ => {}
+                    }
+                }
+                match result {
+                    Ok(()) => {
                         let message = match (
                             current_uris.first().and_then(|uri| util::uri_kind(uri)),
                             saved,
@@ -10970,10 +11364,6 @@ impl App {
                         }
                     }
                     Err(error) => {
-                        for uri in &current_uris {
-                            self.set_saved_state(uri.clone(), !saved);
-                            self.liked_songs.confirm(uri, saved, false);
-                        }
                         if !current_uris.is_empty() {
                             self.toast_error(
                                 // Translators: {error} is an error message.
@@ -11115,6 +11505,14 @@ impl App {
                             .map(|track| track.uri.clone())
                             .collect();
                         self.request_contains(uris);
+                        self.request_episode_access(
+                            results
+                                .episodes
+                                .iter()
+                                .flat_map(|page| page.items.iter())
+                                .map(|episode| episode.uri.clone())
+                                .collect(),
+                        );
                         self.remember_search(&query);
                         self.search.results = Loadable::Loaded(results);
                         self.search.results_serial = serial;
@@ -11237,7 +11635,7 @@ impl App {
                             if !page.tracks.loaded_once {
                                 page.tracks.loading = true;
                                 self.backend.api(ApiRequest::AlbumTracks {
-                                    id,
+                                    id: id.clone(),
                                     offset: 0,
                                     generation: page.generation,
                                 });
@@ -11248,6 +11646,9 @@ impl App {
                         }
                     }
                 }
+                // Songs that come with the album, as after Refresh, which
+                // does not ask for the play counts again.
+                self.fill_album_availability(&id);
                 self.request_contains(uris);
             }
             ApiResponse::AlbumTracks {
@@ -11273,6 +11674,7 @@ impl App {
                         Err(error) => page.tracks.fail(friendly_api_error(self.locale, &error)),
                     }
                 }
+                self.fill_album_availability(&id);
                 self.request_contains(uris);
                 // A sorted table means the whole list, not the loaded part.
                 if self.table_sorts.contains_key(&Page::Album(id.clone())) {
@@ -11286,11 +11688,32 @@ impl App {
             } => {
                 self.receive_album_queue(request, offset, result);
             }
+            ApiResponse::AlbumPlaylistTracks {
+                request,
+                offset,
+                result,
+            } => {
+                self.receive_album_playlist_tracks(request, offset, result);
+            }
             ApiResponse::Show { id, result } => {
                 if let Ok(show) = &result
                     && let Some(image) = pick_image(&show.images, 64)
                 {
                     self.tint_for(Some(image));
+                }
+                // A podcast's first episodes usually arrive inside it.
+                if let Ok(Show {
+                    episodes: Some(episodes),
+                    ..
+                }) = &result
+                {
+                    self.request_episode_access(
+                        episodes
+                            .items
+                            .iter()
+                            .map(|episode| episode.uri.clone())
+                            .collect(),
+                    );
                 }
                 if let Some(page) = self.show_pages.get_mut(&id) {
                     match result {
@@ -11317,6 +11740,15 @@ impl App {
                 }
             }
             ApiResponse::ShowEpisodes { id, offset, result } => {
+                if let Ok(episodes) = &result {
+                    self.request_episode_access(
+                        episodes
+                            .items
+                            .iter()
+                            .map(|episode| episode.uri.clone())
+                            .collect(),
+                    );
+                }
                 if let Some(page) = self.show_pages.get_mut(&id) {
                     match result {
                         Ok(episodes) => page.episodes.absorb(offset, episodes),
@@ -11727,6 +12159,30 @@ impl App {
         generation: u64,
         result: Result<crate::prerelease::Prerelease, String>,
     ) {
+        if let Some(pending) = self.pending_prerelease_adds.remove(&generation) {
+            if self.user.is_none() || pending.uri != uri {
+                return;
+            }
+            match result {
+                Ok(data) => {
+                    let tracks = data
+                        .tracks
+                        .into_iter()
+                        .collect::<Option<Vec<_>>>()
+                        .map(|tracks| attach_album_metadata(tracks, &data.album));
+                    let Some(tracks) = tracks else {
+                        self.toast_error(gettext(
+                            self.locale,
+                            "Couldn't load the album's songs in order. Try again",
+                        ));
+                        return;
+                    };
+                    self.finish_album_add(pending.target, tracks);
+                }
+                Err(error) => self.toast_error(error),
+            }
+            return;
+        }
         if self.user.is_none()
             || self.pending_link.as_deref() != Some(uri)
             || self.prerelease_request != Some(generation)
@@ -11863,7 +12319,7 @@ impl App {
             Page::Album(id) => {
                 protected_albums.insert(id.clone());
             }
-            Page::Artist(id) => {
+            Page::Artist(id) | Page::ArtistLikedSongs(id) => {
                 protected_artists.insert(id.clone());
             }
             Page::Show(id) => {
@@ -12374,57 +12830,57 @@ impl App {
         self.start_play(request, shuffle_first);
     }
 
-    /// The loaded run of Liked Songs holding the chosen song: the rows from
-    /// the top, or a page further down that was scrolled to.
-    fn liked_run(
-        &self,
-        request: &PlayRequest,
-    ) -> Option<(&[crate::api::models::SavedTrack], bool)> {
-        let chosen = request.offset_uri.as_deref()?;
+    /// Whether a Liked Songs play can start with the rows loaded so far: in
+    /// order, it needs only its first song and `LIKED_SONGS_AHEAD` more.
+    /// Shuffle draws from every song, so it waits for them.
+    fn liked_play_ready(&self, request: &PlayRequest, shuffle: bool) -> bool {
         let liked = &self.library.liked;
-        std::iter::once((liked.base_offset, &liked.items))
-            .chain(liked.windows.iter().map(|(start, rows)| (*start, rows)))
-            .find_map(|(start, rows)| {
-                let at = rows.iter().position(|row| row.track.uri == chosen)?;
-                let ends = liked.total == Some(start.saturating_add(rows.len() as u32));
-                Some((rows.as_slice(), ends || rows.len() - at > LIKED_SONGS_AHEAD))
-            })
-    }
-
-    /// Whether a Liked Songs play can start before the whole library has
-    /// loaded: a chosen song in order needs only the rows after it. Shuffle
-    /// draws from every song, so it waits for them.
-    fn liked_play_ready(&self, request: &PlayRequest, shuffle_first: bool) -> bool {
-        !shuffle_first
-            && !self.shuffle_wanted
-            && self.liked_run(request).is_some_and(|(_, enough)| enough)
+        if liked.is_complete() {
+            return true;
+        }
+        if shuffle {
+            return false;
+        }
+        let (rows, base_offset) = self.liked_rows_for(request);
+        let first = match (&request.offset_uri, request.offset_position) {
+            (Some(uri), _) => rows.iter().position(|row| &row.track.uri == uri),
+            (None, Some(position)) => position
+                .checked_sub(base_offset)
+                .map(|index| index as usize)
+                .filter(|index| *index < rows.len()),
+            (None, None) => (base_offset == 0 && !rows.is_empty()).then_some(0),
+        };
+        let ends = liked.total == Some(base_offset.saturating_add(rows.len() as u32));
+        first.is_some_and(|first| ends || rows.len() - first > LIKED_SONGS_AHEAD)
     }
 
     /// Soloist plays Liked Songs from the loaded rows (`liked_songs_as_list`).
-    /// A chosen song with enough songs after it starts at once
-    /// (`liked_play_ready`). Otherwise, until every page has loaded, as when
-    /// Liked Songs starts from the sidebar or Home before its page was
-    /// opened, this loads the remaining pages and holds the play until they
-    /// arrive (`replay_liked_play`). Returns whether it held it.
+    /// A play that has the songs it needs starts at once (`liked_play_ready`),
+    /// and more pages load behind the song, for the next play. Otherwise this
+    /// loads the pages it needs, all of them with shuffle on, and holds the
+    /// play until they arrive (`replay_liked_play`). Returns whether it held
+    /// it.
     fn wait_for_liked_songs(&mut self, request: &PlayRequest, shuffle_first: bool) -> bool {
-        if !plays_liked_songs(request)
-            || !self.targets_own_soloist()
-            || self.library.liked.is_complete()
-            || self.liked_play_ready(request, shuffle_first)
-        {
+        if !plays_liked_songs(request) || !self.targets_own_soloist() {
             return false;
         }
-        self.ensure_liked_songs();
+        self.liked_fill = true;
         self.clear_stalled_offline_liked_loading();
+        let ready = self.liked_play_ready(request, shuffle_first || self.shuffle_wanted);
+        if !ready {
+            self.ensure_liked_songs();
+        }
         if self.network_reachable
             && !self.library.liked.loading
             && self.library.liked.error.is_none()
             && self.library.liked.next_offset.is_some()
+            && (!ready || self.liked_fill_wanted())
         {
             self.load_more(Page::LikedSongs);
         }
-        if !self.library.liked.loading {
-            // Nothing more is coming: `start_play` plays what there is.
+        if ready || !self.library.liked.loading {
+            // Enough to play, or nothing more coming: `start_play` plays what
+            // there is, and says why when there is none.
             return false;
         }
         if let Some(context) = request.context_uri.clone() {
@@ -12432,6 +12888,38 @@ impl App {
         }
         self.liked_play_wait = Some((request.clone(), shuffle_first));
         true
+    }
+
+    /// Whether Soloist's next Liked Songs list could still grow.
+    fn liked_fill_wanted(&self) -> bool {
+        let liked = &self.library.liked;
+        self.liked_fill && liked.next_offset.is_some() && liked.items.len() < MAX_LIKED_URIS
+    }
+
+    /// The loaded Liked Songs rows a play is listed from, and the position
+    /// of the first: the rows from the top, or the page further down that
+    /// holds the chosen song and was scrolled to.
+    fn liked_rows_for(&self, request: &PlayRequest) -> (&[crate::api::models::SavedTrack], u32) {
+        let liked = &self.library.liked;
+        let holds = |start: u32, rows: &[crate::api::models::SavedTrack]| match (
+            &request.offset_uri,
+            request.offset_position,
+        ) {
+            (Some(uri), _) => rows.iter().any(|row| &row.track.uri == uri),
+            (None, Some(position)) => position
+                .checked_sub(start)
+                .is_some_and(|index| (index as usize) < rows.len()),
+            (None, None) => true,
+        };
+        if !holds(liked.base_offset, &liked.items)
+            && let Some((start, rows)) = liked
+                .windows
+                .iter()
+                .find(|(start, rows)| holds(**start, rows))
+        {
+            return (rows, *start);
+        }
+        (&liked.items, liked.base_offset)
     }
 
     /// Drops an unfinished Liked Songs refresh that cannot continue offline
@@ -12470,15 +12958,14 @@ impl App {
     }
 
     /// Starts the Liked Songs play held by `wait_for_liked_songs` once it is
-    /// ready or every page has loaded, loading the next page as each arrives.
-    /// If loading cannot finish, `start_play` plays what did load and says
-    /// why.
+    /// ready, loading the next page as each arrives. If loading cannot finish,
+    /// `start_play` plays what did load and says why.
     fn replay_liked_play(&mut self) {
         self.clear_stalled_offline_liked_loading();
         let Some((request, shuffle_first)) = &self.liked_play_wait else {
             return;
         };
-        if !self.library.liked.is_complete() && !self.liked_play_ready(request, *shuffle_first) {
+        if !self.liked_play_ready(request, *shuffle_first || self.shuffle_wanted) {
             if self.library.liked.loading {
                 return;
             }
@@ -12508,6 +12995,18 @@ impl App {
     /// while it waited still plays its match.
     fn replay_queued_play(&mut self) {
         if let Some(request) = self.queued_play.take() {
+            // Spotify may have said the episode is for subscribers only
+            // while the player was connecting.
+            if self.starts_subscriber_only(&request) {
+                // Its marker goes with it, unless a later start or skip
+                // set the marker since and still needs it.
+                if self.queue_start_mark == self.queued_play_mark {
+                    self.queue_start_pending = None;
+                }
+                self.clear_play_pending();
+                self.subscriber_only_notice();
+                return;
+            }
             self.start_play(request, false);
         }
     }
@@ -12644,7 +13143,8 @@ impl App {
             shuffle: shuffle.then_some(true),
             at: Instant::now(),
         });
-        self.queue_start_pending = Some(self.target());
+        self.mark_queue_start(self.target());
+        self.queued_play_mark = self.queue_start_mark;
         // Held for Soloist, never handed to the built-in player meanwhile.
         if self.soloist_waiting() {
             self.queued_play = Some(request);
@@ -12695,23 +13195,20 @@ impl App {
                 self.note_playback_choice(device_id.as_deref());
                 // Soloist cannot load Liked Songs as a context: Spotify
                 // answers its lookup of the collection with 404, and it
-                // stops. Hand it the loaded songs as a list instead: all of
-                // them, unless the rest could not be loaded, which is said.
+                // stops. Hand it the loaded songs as a list instead, and say
+                // so if a short list could not be made longer.
                 if self.targets_own_soloist()
                     && plays_liked_songs(&request)
                     && !self.library.liked.items.is_empty()
-                    && !self.library.liked.is_complete()
+                    && (self.liked_fill_wanted() || shuffle && !self.library.liked.is_complete())
                     && let Some(reason) = self.liked_songs_shortfall()
                 {
                     self.toast(reason);
                 }
                 let request = if self.targets_own_soloist() && plays_liked_songs(&request) {
-                    let liked = &self.library.liked;
-                    let rows = self
-                        .liked_run(&request)
-                        .map_or(liked.items.as_slice(), |(rows, _)| rows);
-                    let uris: Vec<&str> = rows.iter().map(|item| item.track.uri.as_str()).collect();
-                    liked_songs_as_list(request, &uris, liked.base_offset)
+                    let (rows, base_offset) = self.liked_rows_for(&request);
+                    let uris: Vec<&str> = rows.iter().map(|row| row.track.uri.as_str()).collect();
+                    liked_songs_as_list(request, &uris, base_offset, shuffle)
                 } else {
                     request
                 };
@@ -13161,7 +13658,28 @@ impl App {
         match self.target() {
             Target::Local => {
                 if self.local.is_active() {
-                    self.backend.player(PlayerCommand::Toggle);
+                    if playing == Some(true) {
+                        // A pause cancels a play still waiting for the engine.
+                        self.cancel_queued_play();
+                        // A retained paused song must stay paused; toggling it
+                        // would start it when the engine reconnects. A recent
+                        // local Play, though, is still pending and must be
+                        // reversed before the engine reports it started.
+                        let pending_local_play = self
+                            .optimistic_playing
+                            .is_some_and(|(playing, at)| playing && at.elapsed() < PLAYBACK_HOLD);
+                        if self.local.playback == Playback::Playing || pending_local_play {
+                            self.backend.player(PlayerCommand::Toggle);
+                        }
+                    } else {
+                        self.backend.player(PlayerCommand::Toggle);
+                    }
+                } else if playing == Some(true) && self.queued_play.is_some() {
+                    // A queued cold-start request shows as playing, but this
+                    // engine is not active yet: Pause cancels it instead of
+                    // resuming it again.
+                    self.cancel_queued_play();
+                    return;
                 } else {
                     // Nothing is playing locally: resume on this computer.
                     if !self.resume_snapshot() && !self.resume_last() {
@@ -13185,16 +13703,26 @@ impl App {
                     // or Soloist as the fallback, which holds no song yet:
                     // pick up where the last run left off, the way the
                     // local branch does. The engine plays it once it is up.
+                    if playing == Some(true) && self.queued_play.is_some() {
+                        // The cached restored track made the transport offer
+                        // Pause. Cancel that wait instead of resuming it again.
+                        self.cancel_queued_play();
+                        return;
+                    }
                     self.resume_on_soloist = self.targets_own_soloist();
                     if !self.resume_snapshot() && !self.resume_last() {
                         self.toast(gettext(self.locale, "Pick a song, album, or playlist"));
                     }
                     return;
                 }
-                self.set_play_pending(vec!["::toggle".into()]);
                 if playing == Some(true) {
+                    // A pause cancels a play still waiting for the engine,
+                    // so the engine connecting afterwards must not start it.
+                    self.cancel_queued_play();
+                    self.set_play_pending(vec!["::toggle".into()]);
                     self.remote(RemoteAction::Pause, device_id);
                 } else {
+                    self.set_play_pending(vec!["::toggle".into()]);
                     if device_id.is_some() || self.remote_fresh().is_some() {
                         self.remember_remote_play(device_id.as_deref(), None);
                     }
@@ -13204,6 +13732,72 @@ impl App {
         }
         if let Some(playing) = playing {
             self.optimistic_playing = Some((!playing, Instant::now()));
+        }
+    }
+
+    fn tick_sleep_timer(&mut self, now: Instant) {
+        let playback = self.now_playing();
+        let Some(timer) = self.sleep_timer.take() else {
+            return;
+        };
+        // A remote restart can take longer than the visual seek hold. Do not
+        // let an older snapshot end the timer before a newer observation arrives.
+        let awaiting_restart = matches!(timer, SleepTimer::Track { .. })
+            && playback.as_ref().is_some_and(|state| !state.local)
+            && self.pending_remote_position.is_some_and(|(position, at)| {
+                position == 0
+                    && self
+                        .remote
+                        .as_ref()
+                        .is_some_and(|remote| remote.received_at <= at)
+            });
+        if awaiting_restart {
+            self.sleep_timer = Some(timer);
+            return;
+        }
+        let sequence = playback
+            .as_ref()
+            .filter(|state| {
+                state.local
+                    && self
+                        .local
+                        .track
+                        .as_ref()
+                        .is_some_and(|track| track.uri == state.uri)
+            })
+            .map(|_| self.local.track_sequence);
+        // Commands already received in this frame are newer than the timer.
+        // In particular, a queued Pause must not toggle playback twice.
+        let transport_pending = self.actions.iter().any(|action| {
+            matches!(
+                action,
+                Action::TogglePlay
+                    | Action::Next
+                    | Action::Previous
+                    | Action::PlayContext { .. }
+                    | Action::PlaySearch { .. }
+                    | Action::PlaySearchMatch { .. }
+                    | Action::PlayEpisode { .. }
+                    | Action::PlayUris { .. }
+                    | Action::PlayFromRow { .. }
+                    | Action::ShufflePlay(_)
+            )
+        });
+        let seek_pending = self
+            .actions
+            .iter()
+            .any(|action| matches!(action, Action::Seek(_) | Action::SeekBy(_)));
+        if (transport_pending || seek_pending) && matches!(timer, SleepTimer::Track { .. }) {
+            self.sleep_timer = Some(timer);
+            return;
+        }
+        let (next, fire) = advance_sleep_timer(timer, now, playback.as_ref(), sequence);
+        self.sleep_timer = next;
+        if fire
+            && !transport_pending
+            && playback.is_some_and(|state| state.playing && state.can_control)
+        {
+            self.toggle_play();
         }
     }
 
@@ -13587,6 +14181,12 @@ impl App {
     /// something to play. A play-search only counts once its match plays.
     fn changes_song_by_hand(&self, action: &Action) -> bool {
         match action {
+            // A subscriber-only episode does not start, so Repeat One stays.
+            Action::PlayEpisode { uri, .. } | Action::PlayFromRow { uri, .. }
+                if self.is_subscriber_only(uri) =>
+            {
+                false
+            }
             Action::Next
             | Action::PlayContext { .. }
             | Action::PlayUris { .. }
@@ -13707,7 +14307,7 @@ impl App {
             if !self.local.is_active() {
                 // Connect transfers the active device's full playback state.
                 // A Web API snapshot may be stale and cannot recreate its queue.
-                self.queue_start_pending = Some(Target::Local);
+                self.mark_queue_start(Target::Local);
                 self.resume_load = None;
                 self.local_transfer_sequence = Some(self.local.track_sequence);
                 self.local_list = None;
@@ -14056,6 +14656,178 @@ impl App {
             self.pending_album_queues.insert(request, pending);
         } else {
             self.queue_album_tracks(pending.tracks, pending.label);
+        }
+    }
+
+    fn add_album_to_target(&mut self, dragged_album: DragAlbum, target: AlbumAddTarget) {
+        let album_uri = dragged_album.uri.clone();
+        if util::uri_kind(&album_uri) == Some("prerelease") {
+            if crate::link::parse(&album_uri).as_deref() != Some(album_uri.as_str()) {
+                return;
+            }
+            self.prerelease_serial = self.prerelease_serial.wrapping_add(1);
+            let request = self.prerelease_serial;
+            self.pending_prerelease_adds.insert(
+                request,
+                PendingPrereleaseAdd {
+                    uri: album_uri.clone(),
+                    target,
+                },
+            );
+            self.backend.send(Command::Prerelease {
+                uri: album_uri,
+                generation: request,
+            });
+            self.toast(gettext(self.locale, "Loading…").into_owned());
+            return;
+        }
+        if util::uri_kind(&album_uri) != Some("album") {
+            return;
+        }
+        let Some(id) = util::uri_id(&album_uri).map(str::to_string) else {
+            return;
+        };
+        let fallback_album = album_metadata_from_drag(&dragged_album);
+        if let Some(page) = self.album_pages.get(&id) {
+            if let Some(prerelease) = &page.prerelease {
+                let tracks = prerelease
+                    .tracks
+                    .iter()
+                    .cloned()
+                    .collect::<Option<Vec<_>>>()
+                    .map(|tracks| attach_album_metadata(tracks, &prerelease.album));
+                let Some(tracks) = tracks else {
+                    self.toast_error(gettext(
+                        self.locale,
+                        "Couldn't load the album's songs in order. Try again",
+                    ));
+                    return;
+                };
+                self.finish_album_add(target, tracks);
+                return;
+            }
+            if page.tracks.is_complete() {
+                let album = page.album.get().unwrap_or(&fallback_album);
+                let tracks = attach_album_metadata(page.tracks.items.clone(), album);
+                self.finish_album_add(target, tracks);
+                return;
+            }
+        }
+        self.album_playlist_add_serial = self.album_playlist_add_serial.wrapping_add(1);
+        let request = self.album_playlist_add_serial;
+        self.pending_album_adds.insert(
+            request,
+            PendingAlbumAdd {
+                album_id: id.clone(),
+                album: self
+                    .album_pages
+                    .get(&id)
+                    .and_then(|page| page.album.get())
+                    .cloned()
+                    .unwrap_or(fallback_album),
+                target,
+                offset: 0,
+                tracks: Vec::new(),
+            },
+        );
+        self.backend.api(ApiRequest::AlbumPlaylistTracks {
+            id,
+            offset: 0,
+            request,
+        });
+        self.toast(gettext(self.locale, "Loading…").into_owned());
+    }
+
+    fn receive_album_playlist_tracks(
+        &mut self,
+        request: u64,
+        offset: u32,
+        result: crate::api::client::Result<crate::api::models::Page<Track>>,
+    ) {
+        let Some(pending) = self.pending_album_adds.get(&request) else {
+            return;
+        };
+        if pending.offset != offset {
+            return;
+        }
+        let mut pending = self
+            .pending_album_adds
+            .remove(&request)
+            .expect("pending album playlist add");
+        let page = match result {
+            Ok(page) if page.offset == offset => page,
+            Ok(_) => {
+                self.toast_error(gettext(
+                    self.locale,
+                    "Couldn't load the album's songs in order. Try again",
+                ));
+                return;
+            }
+            Err(error) => {
+                self.toast_error(friendly_api_error(self.locale, &error));
+                return;
+            }
+        };
+        let next = page.next_offset();
+        if page.next.is_some() && next.is_none() {
+            self.toast_error(gettext(
+                self.locale,
+                "Couldn't load the album's songs in order. Try again",
+            ));
+            return;
+        }
+        pending.tracks.extend(page.items);
+        if let Some(next) = next {
+            if next <= offset {
+                self.toast_error(gettext(
+                    self.locale,
+                    "Couldn't load the album's songs in order. Try again",
+                ));
+                return;
+            }
+            pending.offset = next;
+            self.backend.api(ApiRequest::AlbumPlaylistTracks {
+                id: pending.album_id.clone(),
+                offset: next,
+                request,
+            });
+            self.pending_album_adds.insert(request, pending);
+        } else {
+            let tracks = attach_album_metadata(pending.tracks, &pending.album);
+            self.finish_album_add(pending.target, tracks);
+        }
+    }
+
+    fn finish_album_add(&mut self, target: AlbumAddTarget, tracks: Vec<Track>) {
+        let Some(items) = album_playlist_items(tracks) else {
+            self.toast_error(gettext(
+                self.locale,
+                "Couldn't load the album's songs in order. Try again",
+            ));
+            return;
+        };
+        match target {
+            AlbumAddTarget::Playlist { id, name, position } => {
+                self.request_playlist_add(id, name, items, position);
+            }
+            AlbumAddTarget::LikedSongs => {
+                let now = Instant::now();
+                let mut uris = Vec::with_capacity(items.len());
+                for item in &items {
+                    if let PlayableItem::Track(track) = item {
+                        self.remember_track_recording(track);
+                        if let Some(id) = util::uri_id(&track.uri) {
+                            self.track_cache.insert(id.to_string(), track.clone());
+                            self.track_used.insert(id.to_string(), now);
+                        }
+                        uris.push(track.uri.clone());
+                    }
+                }
+                // Saved like the album's songs selected together: in album
+                // order, so the last one ends up on top.
+                self.actions
+                    .push(Action::SetSavedMany { uris, saved: true });
+            }
         }
     }
 
@@ -14439,9 +15211,6 @@ impl App {
         }
     }
 
-    /// Answer from the rows already held locally. A found duplicate is
-    /// definitive even for a partial playlist; an empty answer is definitive
-    /// only when the whole playlist is present.
     /// Whether a playlist holds the song at `uri`, as last read or edited.
     /// None when that is not known.
     pub(crate) fn playlist_holds(&self, id: &str, uri: &str) -> Option<bool> {
@@ -14490,12 +15259,27 @@ impl App {
         }
     }
 
+    /// Answer from cached rows only when every selected song is found or the
+    /// whole playlist is present. Skipping duplicates needs a complete answer,
+    /// including songs that might be in an unloaded part of the playlist.
     pub(crate) fn local_playlist_duplicates(
         &self,
         id: &str,
         items: &[PlayableItem],
     ) -> Option<Vec<String>> {
         let page = self.playlist_pages.get(id)?;
+        let duplicates = self.cached_playlist_duplicates(id, items);
+        if duplicates.len() == items.len() || page.items.is_complete() {
+            Some(duplicates)
+        } else {
+            None
+        }
+    }
+
+    fn cached_playlist_duplicates(&self, id: &str, items: &[PlayableItem]) -> Vec<String> {
+        let Some(page) = self.playlist_pages.get(id) else {
+            return Vec::new();
+        };
         let existing: HashSet<&str> = page
             .items
             .items
@@ -14504,17 +15288,12 @@ impl App {
             .map(PlayableItem::uri)
             .chain(page.local_additions.iter().map(String::as_str))
             .collect();
-        let duplicates: Vec<String> = items
+        items
             .iter()
             .map(PlayableItem::uri)
             .filter(|uri| existing.contains(*uri))
             .map(str::to_string)
-            .collect();
-        if !duplicates.is_empty() || page.items.is_complete() {
-            Some(duplicates)
-        } else {
-            None
-        }
+            .collect()
     }
 
     /// Plays a playlist's `spotify:local:` songs from `folder`, or none.
@@ -14533,10 +15312,12 @@ impl App {
     /// Whether the song at `uri` can be queued. Spotify's queue refuses a
     /// `spotify:local:` URI, so a local file queues only on this computer's
     /// active player, which plays it from the local files folder, and only
-    /// when the folder holds it (#1002).
+    /// when the folder holds it (#1002). An episode only the podcast's
+    /// subscribers can play is never queued: Spotify refuses its audio key.
     pub fn can_queue(&self, uri: &str) -> bool {
-        !uri.starts_with(LOCAL_URI_PREFIX)
-            || (self.queue_locally_reorderable() && self.local_file(uri).is_some())
+        (!uri.starts_with(LOCAL_URI_PREFIX)
+            || (self.queue_locally_reorderable() && self.local_file(uri).is_some()))
+            && !self.is_subscriber_only(uri)
     }
 
     /// The file in the local files folder that `uri` plays from.
@@ -14566,7 +15347,57 @@ impl App {
     /// Whether `item` can start playback here: a local file only when the
     /// local files folder holds it.
     pub fn row_playable(&self, item: &PlayableItem) -> bool {
-        crate::ui::widgets::row_playable(item) || self.local_file(item.uri()).is_some()
+        (crate::ui::widgets::row_playable(item) || self.local_file(item.uri()).is_some())
+            && !self.is_subscriber_only(item.uri())
+    }
+
+    /// Whether `uri` is an episode only the podcast's paying subscribers
+    /// can play, and this account does not subscribe (#1361).
+    pub fn is_subscriber_only(&self, uri: &str) -> bool {
+        self.subscriber_only_episodes.contains(uri)
+    }
+
+    /// Notes that a start or skip already applied its effect on the
+    /// manual queue for `target`.
+    fn mark_queue_start(&mut self, target: Target) {
+        self.queue_start_pending = Some(target);
+        self.queue_start_mark = self.queue_start_mark.wrapping_add(1);
+    }
+
+    /// Whether `request` starts on an episode only the podcast's
+    /// subscribers can play.
+    fn starts_subscriber_only(&self, request: &PlayRequest) -> bool {
+        request
+            .offset_uri
+            .as_deref()
+            .or_else(|| {
+                request
+                    .uris
+                    .get(request.offset_position.unwrap_or(0) as usize)
+                    .map(String::as_str)
+            })
+            .is_some_and(|uri| self.is_subscriber_only(uri))
+    }
+
+    /// Explains why a subscriber-only episode does not start.
+    fn subscriber_only_notice(&mut self) {
+        self.toast(gettext(
+            self.locale,
+            "This episode is only for the podcast's subscribers.",
+        ));
+    }
+
+    /// Asks the streaming session once per session which of these episodes
+    /// are for subscribers only. Until it answers they stay playable.
+    fn request_episode_access(&mut self, uris: Vec<String>) {
+        let unknown: Vec<String> = uris
+            .into_iter()
+            .filter(|uri| uri.starts_with("spotify:episode:"))
+            .filter(|uri| self.episode_access_requested.insert(uri.clone()))
+            .collect();
+        if !unknown.is_empty() {
+            self.backend.send(Command::EpisodeAccess(unknown));
+        }
     }
 
     /// The rows to remove through Spotify's playlist service instead of the Web
@@ -14771,6 +15602,7 @@ impl App {
                     items,
                     position,
                     duplicate_uris,
+                    duplicate_check_complete: true,
                 });
             }
             None => {
@@ -15070,8 +15902,15 @@ impl App {
                     | Action::PlayFromRow { .. }
                     | Action::ShufflePlay(_)
             );
+        // A queued play shows as playing, so Pause must reach the cancellation
+        // even while Soloist verifies playback. Any other toggle cancels the
+        // queued play without sending a Play command.
+        let queued_toggle = self.queued_play.is_some() && matches!(&action, Action::TogglePlay);
+        let cancels_queued_play =
+            queued_toggle && self.now_playing().is_some_and(|now| now.playing);
         if self.soloist_waiting()
             && !held
+            && !cancels_queued_play
             && matches!(
                 &action,
                 Action::PlayContext { .. }
@@ -15105,7 +15944,24 @@ impl App {
                     | Action::ClearQueue
             )
         {
+            if queued_toggle {
+                // Pressing Play while a paused remote song holds the bar
+                // cancels the queued album without playing that song.
+                self.cancel_queued_play();
+            }
             return;
+        }
+        if matches!(self.sleep_timer, Some(SleepTimer::Track { .. })) {
+            let changes_song = self.changes_song_by_hand(&action);
+            if changes_song || matches!(&action, Action::PlaySearch { .. }) {
+                self.sleep_timer = None;
+            } else if matches!(
+                &action,
+                Action::Seek(_) | Action::SeekBy(_) | Action::Previous
+            ) && let Some(SleepTimer::Track { end, .. }) = &mut self.sleep_timer
+            {
+                *end = None;
+            }
         }
         if matches!(
             &action,
@@ -15114,6 +15970,7 @@ impl App {
                 | Action::OpenUri(_)
                 | Action::OpenLink(_)
                 | Action::FocusSearch
+                | Action::Search(_)
                 | Action::Back
                 | Action::Forward
                 | Action::SignOut
@@ -15236,6 +16093,9 @@ impl App {
                 let request = PlayRequest::tracks(uris).starting_at_index(index);
                 self.play_request(request, false);
             }
+            Action::PlayEpisode { uri, .. } if self.is_subscriber_only(&uri) => {
+                self.subscriber_only_notice();
+            }
             Action::PlayEpisode { uri, resume_ms } => {
                 // A started episode continues from the place the row or card
                 // showed as time left. The playing episode is left where it
@@ -15332,6 +16192,23 @@ impl App {
                 // which every shuffled play goes through.
                 self.play_request(PlayRequest::context(uri), true);
             }
+            Action::SetSleepTimer(seconds) => {
+                self.sleep_timer = seconds.map(|seconds| {
+                    SleepTimer::Deadline(Instant::now() + Duration::from_secs(seconds))
+                });
+                ctx.request_repaint();
+            }
+            Action::SleepAtTrackEnd => {
+                self.sleep_timer = self
+                    .now_playing()
+                    .filter(|now| now.duration_ms > 0 && !now.resuming)
+                    .map(|now| SleepTimer::Track {
+                        uri: now.uri,
+                        sequence: (now.local && !now.loading).then_some(self.local.track_sequence),
+                        end: None,
+                    });
+                ctx.request_repaint();
+            }
             Action::TogglePlay => self.toggle_play(),
             Action::Next if self.resume_only() => {
                 self.drop_held_play_for_resume();
@@ -15364,6 +16241,16 @@ impl App {
             }
             Action::Previous => {
                 self.drop_held_play();
+                if matches!(self.sleep_timer, Some(SleepTimer::Track { .. }))
+                    && !self.changes_song_by_hand(&Action::Previous)
+                {
+                    match self.target() {
+                        Target::Local => self.pending_local_position = Some((0, Instant::now())),
+                        Target::Remote(_) => {
+                            self.pending_remote_position = Some((0, Instant::now()))
+                        }
+                    }
+                }
                 self.resume_load = None;
                 let previous = self.local_previous();
                 // A quick Next then Previous must also discard Next's marker.
@@ -15373,7 +16260,7 @@ impl App {
                     self.intent_track = None;
                     self.previous_step = None;
                 }
-                self.queue_start_pending = Some(self.target());
+                self.mark_queue_start(self.target());
                 match self.target() {
                     Target::Local => {
                         if let Some(step) = previous {
@@ -15563,6 +16450,9 @@ impl App {
             } => {
                 self.request_playlist_add(playlist_id, playlist_name, items, None);
             }
+            Action::AddAlbumToTarget { album, target } => {
+                self.add_album_to_target(album, target);
+            }
             Action::InsertInPlaylist {
                 playlist_id,
                 position,
@@ -15590,6 +16480,28 @@ impl App {
                 self.add_to_playlist_now(playlist_id, playlist_name, items, position);
             }
             Action::FindInPlaylists(uri) => self.find_in_playlists(uri),
+            Action::SkipPlaylistDuplicates {
+                playlist_id,
+                playlist_name,
+                items,
+                position,
+                duplicate_uris,
+            } => {
+                self.dialog = self.duplicate_prompts.pop_front();
+                // Another pending confirmation may have added some of these
+                // songs since this question's duplicate answer was captured.
+                let cached_duplicates = self.cached_playlist_duplicates(&playlist_id, &items);
+                let duplicates: HashSet<&str> = duplicate_uris
+                    .iter()
+                    .chain(cached_duplicates.iter())
+                    .map(String::as_str)
+                    .collect();
+                let items = items
+                    .into_iter()
+                    .filter(|item| !duplicates.contains(item.uri()))
+                    .collect();
+                self.add_to_playlist_now(playlist_id, playlist_name, items, position);
+            }
             Action::UpdatePlaylists { item, add, remove } => {
                 let item = *item;
                 let uris = vec![item.uri().to_string()];
@@ -15658,9 +16570,13 @@ impl App {
             }
             Action::MoveInPlaylist {
                 playlist_id,
-                from,
+                rows,
                 to,
             } => {
+                let moves = crate::model::range_moves(&rows, to);
+                if moves.is_empty() {
+                    return;
+                }
                 let snapshot_id = self
                     .playlist_pages
                     .get(&playlist_id)
@@ -15669,16 +16585,20 @@ impl App {
                 self.prepare_playlist_mutation(&playlist_id);
                 if let Some(page) = self.playlist_pages.get_mut(&playlist_id) {
                     let base = page.items.base_offset;
-                    if from >= base && to >= base {
-                        page.items
-                            .reorder((from - base) as usize, (to - base) as usize);
+                    for moved in &moves {
+                        if moved.start >= base && moved.before >= base {
+                            page.items.reorder(
+                                (moved.start - base) as usize,
+                                moved.length as usize,
+                                (moved.before - base) as usize,
+                            );
+                        }
                     }
                 }
                 self.playlist_busy = true;
                 self.backend.api(ApiRequest::ReorderPlaylist {
                     playlist_id,
-                    range_start: from,
-                    insert_before: to,
+                    moves,
                     snapshot_id,
                 });
             }
@@ -17388,6 +18308,34 @@ impl App {
             && !self.devices_quota_exhausted
     }
 
+    /// Logs why "Verifying Soloist" goes on, once per reason: nothing on
+    /// screen tells a failing device list from one without Soloist in it.
+    fn log_unverified_soloist(&mut self, listed: Option<usize>) {
+        let waited = self.soloist_status_at.elapsed();
+        if self.soloist_device_awaited() && waited < Duration::from_secs(5) {
+            return;
+        }
+        let waited = waited.as_secs();
+        let reason = self
+            .soloist_device_awaited()
+            .then(|| match (listed, self.devices_failure) {
+                (Some(count), _) => format!("Spotify lists {count} devices, not Soloist"),
+                (None, failure) => format!(
+                    "the device list could not be read: {:?}",
+                    failure.unwrap_or(DeviceReadFailure::Other)
+                ),
+            });
+        if reason != self.soloist_unverified {
+            match &reason {
+                Some(reason) => {
+                    log::warn!("Soloist is not verified {waited} s after signing in: {reason}");
+                }
+                None => log::info!("Soloist is verified, {waited} s after signing in"),
+            }
+            self.soloist_unverified = reason;
+        }
+    }
+
     /// Whether to look again within `SOLOIST_DEVICE_RETRY` for a Soloist
     /// that just signed in: during the pairing grace, while the last read
     /// of the list worked.
@@ -17426,7 +18374,19 @@ impl App {
                     SOLOIST_DEVICE_RETRY.saturating_sub(at.elapsed())
                 })
             });
-        [playing, pending, polling, timers, pushed, soloist]
+        let timer = match &self.sleep_timer {
+            Some(SleepTimer::Deadline(end)) => Some(
+                end.saturating_duration_since(Instant::now())
+                    .min(Duration::from_secs(1)),
+            ),
+            Some(SleepTimer::Track { end: Some(end), .. }) => Some(sleep_track_wait(
+                *end,
+                Instant::now(),
+                self.now_playing().is_some_and(|now| now.loading),
+            )),
+            _ => None,
+        };
+        [playing, pending, polling, timers, pushed, soloist, timer]
             .into_iter()
             .flatten()
             .min()
@@ -17951,6 +18911,7 @@ impl App {
 
 impl App {
     fn ensure_liked_songs(&mut self) {
+        self.liked_check_only = false;
         if self.liked_songs.cache_loading || self.liked_songs.refreshing() {
             return;
         }
@@ -17968,6 +18929,46 @@ impl App {
         } else if !self.liked_songs.fresh(jiff::Timestamp::now().as_second())
             && self.library.liked.error.is_none()
             && self.network_reachable
+        {
+            self.refresh_liked_songs();
+        }
+    }
+
+    /// Reads the Liked Songs cache for an artist's page and, when it is not
+    /// recent, asks for one page to check it against. A library of thousands
+    /// of songs is never read to open an artist: the rest loads as the list
+    /// of their liked songs is scrolled.
+    fn check_liked_songs(&mut self) {
+        if self.liked_songs.cache_loading || self.liked_songs.refreshing() {
+            return;
+        }
+        if !self.liked_songs.cache_checked {
+            self.ensure_liked_songs();
+            self.liked_check_only = true;
+        } else if !self.liked_songs.current()
+            || !self.liked_songs.fresh(jiff::Timestamp::now().as_second())
+        {
+            // A check that found a change has nothing more to say; the list
+            // reads the songs again once it is open.
+            if self.liked_songs.changed() || !self.network_reachable {
+                return;
+            }
+            self.load_generation = self.load_generation.wrapping_add(1);
+            self.liked_songs.start_check(self.load_generation);
+            self.library.liked.error = None;
+            self.load_more(Page::LikedSongs);
+        }
+    }
+
+    /// Reads the songs again when a check found them changed and something
+    /// that shows or plays them all is waiting.
+    fn refresh_changed_liked_songs(&mut self) {
+        if self.liked_songs.changed()
+            && !self.liked_songs.refreshing()
+            && self.network_reachable
+            && self.library.liked.error.is_none()
+            && (self.liked_play_wait.is_some()
+                || matches!(self.page(), Page::LikedSongs | Page::ArtistLikedSongs(_)))
         {
             self.refresh_liked_songs();
         }
@@ -18006,7 +19007,9 @@ impl App {
                 }
             }
         }
-        if (!self.liked_songs.fresh(jiff::Timestamp::now().as_second())
+        if std::mem::take(&mut self.liked_check_only) {
+            self.check_liked_songs();
+        } else if (!self.liked_songs.fresh(jiff::Timestamp::now().as_second())
             || self.liked_songs.has_confirmed_changes())
             && self.network_reachable
         {
@@ -18024,6 +19027,7 @@ impl App {
         }
         self.load_generation = self.load_generation.wrapping_add(1);
         self.liked_songs.start_refresh(self.load_generation);
+        self.library.liked.error = None;
         self.library.liked.loading = true;
         self.load_more(Page::LikedSongs);
     }
@@ -18037,6 +19041,45 @@ impl App {
     /// appended to its items.
     pub(crate) fn liked_view_extends(&self, revision: u64) -> bool {
         self.liked_songs.view_extends(&self.library.liked, revision)
+    }
+
+    /// Number of loaded Liked Songs crediting `artist_id` (any credited artist).
+    /// Cached per `library.liked.revision` so redraws stay O(1).
+    pub fn liked_song_count_for_artist(&mut self, artist_id: &str) -> usize {
+        if self.liked_artist_counts_rev != self.library.liked.revision {
+            self.liked_artist_counts.clear();
+            for item in &self.library.liked.items {
+                for (index, artist) in item.track.artists.iter().enumerate() {
+                    if let Some(id) = artist.id.as_deref().filter(|id| !id.is_empty())
+                        && !item.track.artists[..index]
+                            .iter()
+                            .any(|prev| prev.id.as_deref() == Some(id))
+                    {
+                        *self.liked_artist_counts.entry(id.to_string()).or_insert(0) += 1;
+                    }
+                }
+            }
+            self.liked_artist_counts_rev = self.library.liked.revision;
+        }
+        self.liked_artist_counts
+            .get(artist_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Whether every liked song is loaded and known to be Spotify's list, so
+    /// counting them gives the real number.
+    pub fn liked_songs_counted(&self) -> bool {
+        self.library.liked.is_complete() && self.liked_songs.current()
+    }
+
+    /// How many songs Liked Songs holds. `None` while that is not known, or
+    /// known to have changed.
+    pub fn liked_songs_total(&self) -> Option<u32> {
+        self.library
+            .liked
+            .total
+            .filter(|_| !self.liked_songs.changed())
     }
 
     fn sync_liked_songs(&mut self) {
@@ -18096,6 +19139,13 @@ impl App {
                     .get()
                     .and_then(|results| results.tracks.as_ref())
                     .and_then(|tracks| tracks.items.iter().find(|track| track.uri == uri).cloned())
+            })
+            .or_else(|| {
+                self.artist_pages.values().find_map(|page| {
+                    page.top_tracks
+                        .get()
+                        .and_then(|tracks| tracks.iter().find(|track| track.uri == uri).cloned())
+                })
             });
         let missing = track.is_none();
         let track = track.unwrap_or_else(|| Track {
@@ -18138,6 +19188,74 @@ fn same_recording_hint(left: &Track, right: &Track) -> bool {
                 (Some(left), Some(right)) => left == right,
                 _ => left.name == right.name,
             })
+}
+
+fn album_playlist_items(tracks: impl IntoIterator<Item = Track>) -> Option<Vec<PlayableItem>> {
+    let tracks: Vec<_> = tracks.into_iter().collect();
+    if tracks.is_empty()
+        || tracks
+            .iter()
+            .any(|track| track.is_local || util::uri_kind(&track.uri) != Some("track"))
+    {
+        return None;
+    }
+    Some(tracks.into_iter().map(PlayableItem::Track).collect())
+}
+
+fn album_metadata_from_drag(album: &DragAlbum) -> Album {
+    Album {
+        id: util::uri_id(&album.uri).unwrap_or_default().to_string(),
+        name: album.title.clone(),
+        uri: album.uri.clone(),
+        images: album
+            .image
+            .as_ref()
+            .map(|url| {
+                vec![crate::api::models::Image {
+                    url: url.clone(),
+                    ..Default::default()
+                }]
+            })
+            .unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+fn attach_album_metadata(tracks: Vec<Track>, album: &Album) -> Vec<Track> {
+    let album = Album {
+        id: album.id.clone(),
+        name: album.name.clone(),
+        uri: album.uri.clone(),
+        album_type: album.album_type.clone(),
+        album_group: album.album_group.clone(),
+        total_tracks: album.total_tracks,
+        images: album.images.clone(),
+        artists: album.artists.clone(),
+        release_date: album.release_date.clone(),
+        ..Default::default()
+    };
+    tracks
+        .into_iter()
+        .map(|mut track| {
+            let track_album = track.album.get_or_insert_with(|| album.clone());
+            if track_album.id.is_empty() {
+                track_album.id.clone_from(&album.id);
+            }
+            if track_album.name.is_empty() {
+                track_album.name.clone_from(&album.name);
+            }
+            if track_album.uri.is_empty() {
+                track_album.uri.clone_from(&album.uri);
+            }
+            if track_album.images.is_empty() {
+                track_album.images.clone_from(&album.images);
+            }
+            if track_album.artists.is_empty() {
+                track_album.artists.clone_from(&album.artists);
+            }
+            track
+        })
+        .collect()
 }
 
 fn increase_playlist_total(playlist: &mut Playlist, added: u32) {
@@ -18448,16 +19566,21 @@ fn plays_liked_songs(request: &PlayRequest) -> bool {
         .is_some_and(|context| context.ends_with(":collection"))
 }
 
-/// A Liked Songs play rewritten as a list of every loaded Liked Songs track
-/// for Soloist, which cannot load the `spotify:user:<id>:collection` context
-/// (Spotify answers its lookup with 404). Unlike the capped plain lists,
-/// this has no 500-song cap; Soloist's caller waits until every page has
-/// loaded first. Its offset names the chosen song: without it, a shuffled
-/// play would start on a random one. With no song chosen, or one that
-/// cannot be found, it names none. `loaded` holds the loaded rows, the
-/// first at Spotify position `base_offset`. Any other play is returned
+/// A Liked Songs play rewritten as a list of songs for Soloist, which cannot
+/// load the `spotify:user:<id>:collection` context (Spotify answers its
+/// lookup with 404). The list holds the loaded Liked Songs, up to
+/// `MAX_LIKED_URIS` of them: around the chosen song, or drawn from all the
+/// loaded ones with shuffle on. Its offset names the chosen song: without
+/// it, a shuffled play would start on a random one. With no song chosen, or
+/// one that cannot be found, it names none. `loaded` holds the loaded rows,
+/// the first at Spotify position `base_offset`. Any other play is returned
 /// unchanged.
-fn liked_songs_as_list(request: PlayRequest, loaded: &[&str], base_offset: u32) -> PlayRequest {
+fn liked_songs_as_list(
+    request: PlayRequest,
+    loaded: &[&str],
+    base_offset: u32,
+    shuffle: bool,
+) -> PlayRequest {
     if !plays_liked_songs(&request) {
         return request;
     }
@@ -18494,12 +19617,13 @@ fn liked_songs_as_list(request: PlayRequest, loaded: &[&str], base_offset: u32) 
         // Nothing loaded to play: the request goes as it came.
         return request;
     }
-    let uris = tracks;
+    let chosen = start.map(|index| tracks[index].clone());
+    let uris = cap_liked_uris(tracks, start.unwrap_or(0), shuffle);
     PlayRequest {
         context_uri: None,
         // With no song chosen, none is named, so that Spotify picks the
         // start as it does for the context: at random when shuffle is on.
-        offset_uri: start.and_then(|index| uris.get(index).cloned()),
+        offset_uri: chosen,
         uris,
         offset_position: None,
         position_ms: request.position_ms,
@@ -18579,8 +19703,35 @@ fn autoplay_seed(
     near_end.then(|| track.uri.clone())
 }
 
-/// The most songs a capped plain track list hands the player. Liked Songs
-/// sent to Soloist is not capped (`liked_songs_as_list`).
+/// The most Liked Songs handed to Soloist as a list. Spotify took a list of
+/// this many (#1646); a library can hold ten times as many, which is more
+/// than one play request should carry.
+const MAX_LIKED_URIS: usize = 1500;
+
+/// Caps a Liked Songs list at `MAX_LIKED_URIS`, always keeping the song at
+/// `start`. With shuffle on the songs come from the whole list, in its
+/// order; otherwise they are the ones around `start`.
+fn cap_liked_uris(mut uris: Vec<String>, start: usize, shuffle: bool) -> Vec<String> {
+    if uris.len() <= MAX_LIKED_URIS {
+        return uris;
+    }
+    if shuffle {
+        let mut kept =
+            rand::seq::index::sample(&mut rand::rng(), uris.len(), MAX_LIKED_URIS).into_vec();
+        if !kept.contains(&start) {
+            kept[0] = start;
+        }
+        kept.sort_unstable();
+        return kept
+            .into_iter()
+            .map(|index| std::mem::take(&mut uris[index]))
+            .collect();
+    }
+    let from = start.min(uris.len() - MAX_LIKED_URIS);
+    uris.drain(from..from + MAX_LIKED_URIS).collect()
+}
+
+/// The most songs any other plain track list hands the player.
 const MAX_PLAYED_URIS: usize = 500;
 
 /// Caps large track lists at 500 items starting from the selected row.
@@ -18680,11 +19831,373 @@ mod tests {
     };
 
     #[test]
+    fn sleep_timer_deadline_fires_once_and_can_be_cancelled() {
+        let now = Instant::now();
+        let timer = SleepTimer::Deadline(now + Duration::from_secs(5));
+        let (timer, fired) = advance_sleep_timer(timer, now, None, None);
+        assert!(!fired);
+        let (timer, fired) =
+            advance_sleep_timer(timer.unwrap(), now + Duration::from_secs(5), None, None);
+        assert!(fired);
+        assert!(timer.is_none());
+        let mut app = headless_app();
+        let ctx = egui::Context::default();
+        app.apply(Action::SetSleepTimer(Some(5)), &ctx);
+        assert!(app.sleep_timer.is_some());
+        app.apply(Action::SetSleepTimer(None), &ctx);
+        assert!(app.sleep_timer.is_none());
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn sleep_timer_waits_while_a_track_is_loading_after_its_deadline() {
+        let now = Instant::now();
+        let end = now - Duration::from_secs(1);
+        assert_eq!(sleep_track_wait(end, now, true), Duration::from_millis(250));
+        assert_eq!(sleep_track_wait(end, now, false), Duration::ZERO);
+    }
+
+    #[test]
+    fn sleep_timer_follows_the_track_through_pause_and_seek() {
+        let mut app = headless_app();
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:sleep".into(),
+            duration_ms: 180_000,
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        let mut track = app.now_playing_live().unwrap();
+        let now = Instant::now();
+        track.position_ms = 170_000;
+        let timer = SleepTimer::Track {
+            uri: track.uri.clone(),
+            sequence: Some(1),
+            end: None,
+        };
+        let (timer, fired) = advance_sleep_timer(timer, now, Some(&track), Some(1));
+        assert!(!fired);
+        let (changed, fired) = advance_sleep_timer(
+            timer.clone().unwrap(),
+            now + Duration::from_secs(1),
+            Some(&track),
+            Some(2),
+        );
+        assert!(!fired);
+        assert!(changed.is_none());
+        let (early_end, fired) = advance_sleep_timer(
+            timer.clone().unwrap(),
+            now + Duration::from_millis(9_900),
+            Some(&track),
+            Some(2),
+        );
+        assert!(fired);
+        assert!(early_end.is_none());
+        let (repeated, fired) = advance_sleep_timer(
+            timer.clone().unwrap(),
+            now + Duration::from_secs(10),
+            Some(&track),
+            Some(2),
+        );
+        assert!(fired);
+        assert!(repeated.is_none());
+        track.playing = false;
+        let (timer, fired) = advance_sleep_timer(
+            timer.unwrap(),
+            now + Duration::from_secs(20),
+            Some(&track),
+            Some(1),
+        );
+        assert!(!fired);
+        track.playing = true;
+        track.position_ms = 180_000;
+        let (timer, fired) = advance_sleep_timer(
+            timer.unwrap(),
+            now + Duration::from_secs(21),
+            Some(&track),
+            Some(1),
+        );
+        assert!(fired);
+        assert!(timer.is_none());
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn sleep_timer_pauses_playback_and_manual_track_change_cancels_end_timer() {
+        let mut app = headless_app();
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:sleep".into(),
+            duration_ms: 180_000,
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        let ctx = egui::Context::default();
+        app.sleep_timer = Some(SleepTimer::Deadline(Instant::now()));
+        app.tick_sleep_timer(Instant::now());
+        assert!(app.sleep_timer.is_none());
+        assert!(app.optimistic_playing.is_some_and(|(playing, _)| !playing));
+        app.apply(Action::SleepAtTrackEnd, &ctx);
+        assert!(app.sleep_timer.is_some());
+        app.apply(Action::Next, &ctx);
+        assert!(app.sleep_timer.is_none());
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn sleep_timer_rechecks_position_after_stall_or_external_seek() {
+        let mut app = headless_app();
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:sleep".into(),
+            duration_ms: 180_000,
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        let mut track = app.now_playing_live().unwrap();
+        let now = Instant::now();
+        let expired = SleepTimer::Track {
+            uri: track.uri.clone(),
+            sequence: Some(1),
+            end: Some(now),
+        };
+        track.position_ms = 30_000;
+        for was_loading in [false, true] {
+            let timer = if was_loading {
+                track.loading = true;
+                let (timer, fired) =
+                    advance_sleep_timer(expired.clone(), now, Some(&track), Some(1));
+                assert!(!fired);
+                timer.unwrap()
+            } else {
+                expired.clone()
+            };
+            track.loading = false;
+            let (timer, fired) =
+                advance_sleep_timer(timer, now + Duration::from_secs(1), Some(&track), Some(1));
+            assert!(
+                !fired,
+                "a stale prediction must not pause a track with time left"
+            );
+            assert!(matches!(
+                timer,
+                Some(SleepTimer::Track { end: Some(_), .. })
+            ));
+        }
+        track.position_ms = track.duration_ms;
+        assert!(advance_sleep_timer(expired, now, Some(&track), Some(1)).1);
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn sleep_timer_stops_remote_repeat_one_after_the_first_play() {
+        let mut app = headless_app();
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:sleep".into(),
+            duration_ms: 180_000,
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        let mut track = app.now_playing_live().unwrap();
+        track.local = false;
+        track.repeat = RepeatMode::Track;
+        let now = Instant::now();
+        let timer = SleepTimer::Track {
+            uri: track.uri.clone(),
+            sequence: None,
+            end: Some(now),
+        };
+
+        track.position_ms = 0;
+        assert!(
+            !advance_sleep_timer(
+                timer.clone(),
+                now - Duration::from_millis(1),
+                Some(&track),
+                None,
+            )
+            .1,
+            "a seek before the deadline must not pause early"
+        );
+
+        track.position_ms = 750;
+        let (next, fired) = advance_sleep_timer(
+            timer.clone(),
+            now + Duration::from_secs(1),
+            Some(&track),
+            None,
+        );
+        assert!(fired, "the repeated play must stop at the first deadline");
+        assert!(next.is_none());
+
+        track.position_ms = 30_000;
+        let (next, fired) = advance_sleep_timer(
+            timer.clone(),
+            now + Duration::from_secs(1),
+            Some(&track),
+            None,
+        );
+        assert!(!fired, "a backward seek must move the deadline");
+        assert!(matches!(next, Some(SleepTimer::Track { end: Some(_), .. })));
+
+        track.position_ms = 750;
+        track.repeat = RepeatMode::Off;
+        let (_, fired) =
+            advance_sleep_timer(timer, now + Duration::from_secs(1), Some(&track), None);
+        assert!(!fired);
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn sleep_timer_yields_to_queued_transport_at_expiry() {
+        let mut app = headless_app();
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:sleep".into(),
+            duration_ms: 180_000,
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        app.sleep_timer = Some(SleepTimer::Deadline(Instant::now()));
+        app.actions.push(Action::TogglePlay);
+        app.tick_sleep_timer(Instant::now());
+        assert!(app.sleep_timer.is_none());
+        assert!(
+            app.optimistic_playing.is_none(),
+            "the timer must not toggle before the queued pause"
+        );
+        app.apply_actions(&egui::Context::default());
+        assert!(app.optimistic_playing.is_some_and(|(playing, _)| !playing));
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn sleep_timer_countdown_still_pauses_when_seek_is_queued() {
+        let mut app = headless_app();
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:sleep".into(),
+            duration_ms: 180_000,
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        app.sleep_timer = Some(SleepTimer::Deadline(Instant::now()));
+        app.actions.push(Action::Seek(30_000));
+        app.tick_sleep_timer(Instant::now());
+        assert!(app.sleep_timer.is_none());
+        assert!(app.optimistic_playing.is_some_and(|(playing, _)| !playing));
+        app.apply_actions(&egui::Context::default());
+        assert!(app.optimistic_playing.is_some_and(|(playing, _)| !playing));
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn sleep_timer_keeps_previous_restart_but_cancels_previous_track() {
+        let mut app = headless_app();
+        app.local_ready = true;
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:sleep".into(),
+            duration_ms: 180_000,
+            ..Default::default()
+        });
+        app.local.playback = Playback::Paused;
+        app.local.position_ms = 10_000;
+        app.sleep_timer = Some(SleepTimer::Track {
+            uri: "spotify:track:sleep".into(),
+            sequence: None,
+            end: Some(Instant::now()),
+        });
+        let ctx = egui::Context::default();
+        app.actions.push(Action::Previous);
+        app.tick_sleep_timer(Instant::now());
+        assert!(
+            app.sleep_timer.is_some(),
+            "queued restart keeps the track timer"
+        );
+        app.apply_actions(&ctx);
+        assert!(matches!(
+            app.sleep_timer,
+            Some(SleepTimer::Track { end: None, .. })
+        ));
+        assert_eq!(
+            app.pending_local_position.map(|(position, _)| position),
+            Some(0)
+        );
+        assert_eq!(app.now_playing().unwrap().position_ms, 0);
+        app.pending_local_position = None;
+        app.local.position_ms = 1_000;
+        app.apply(Action::Previous, &ctx);
+        assert!(app.sleep_timer.is_none());
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn sleep_timer_holds_remote_restart_position() {
+        let mut app = headless_app();
+        crate::demo::populate(&mut app);
+        let remote = app.remote.as_mut().unwrap();
+        remote.state.progress_ms = Some(remote.state.item.as_ref().unwrap().duration_ms() - 500);
+        remote.received_at = Instant::now();
+        let track = app.now_playing_live().unwrap();
+        app.sleep_timer = Some(SleepTimer::Track {
+            uri: track.uri,
+            sequence: None,
+            end: Some(Instant::now() + Duration::from_millis(500)),
+        });
+        app.apply(Action::Previous, &egui::Context::default());
+        assert_eq!(
+            app.pending_remote_position.map(|(position, _)| position),
+            Some(0)
+        );
+        assert_eq!(app.now_playing().unwrap().position_ms, 0);
+        let restart_at = Instant::now() - OPTIMISTIC_HOLD - Duration::from_secs(1);
+        app.pending_remote_position = Some((0, restart_at));
+        app.remote.as_mut().unwrap().received_at = restart_at - Duration::from_secs(1);
+        app.tick_sleep_timer(Instant::now());
+        assert!(
+            app.sleep_timer.is_some(),
+            "an old remote snapshot must not end the timer after the hold expires"
+        );
+        assert!(app.optimistic_playing.is_none());
+        let remote = app.remote.as_mut().unwrap();
+        remote.received_at = Instant::now();
+        remote.state.progress_ms = Some(1_000);
+        app.tick_sleep_timer(Instant::now());
+        assert!(matches!(
+            app.sleep_timer,
+            Some(SleepTimer::Track { end: Some(_), .. })
+        ));
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn sleep_timer_ignores_stale_remote_restart_while_playing_locally() {
+        let mut app = headless_app();
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:sleep".into(),
+            duration_ms: 180_000,
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        app.local.position_ms = 180_000;
+        let at = Instant::now() - OPTIMISTIC_HOLD - Duration::from_secs(1);
+        app.pending_remote_position = Some((0, at));
+        app.remote = Some(RemoteSnapshot {
+            state: Default::default(),
+            received_at: at - Duration::from_secs(1),
+        });
+        app.sleep_timer = Some(SleepTimer::Track {
+            uri: "spotify:track:sleep".into(),
+            sequence: None,
+            end: Some(Instant::now()),
+        });
+        app.tick_sleep_timer(Instant::now());
+        assert!(app.sleep_timer.is_none());
+        assert!(app.optimistic_playing.is_some_and(|(playing, _)| !playing));
+        app.backend.shutdown();
+    }
+
+    #[test]
     fn soloist_plays_liked_songs_as_a_list_from_the_chosen_song() {
         let loaded = ["spotify:track:a", "spotify:track:b", "spotify:track:c"];
         let request =
             PlayRequest::context("spotify:user:me:collection").starting_at_uri("spotify:track:b");
-        let got = liked_songs_as_list(request, &loaded, 0);
+        let got = liked_songs_as_list(request, &loaded, 0, false);
         assert_eq!(got.context_uri, None);
         assert_eq!(got.uris, loaded);
         // Named, so a shuffled play still starts on the chosen song.
@@ -18693,7 +20206,7 @@ mod tests {
 
         let at_position = PlayRequest::context("spotify:user:me:collection").starting_at_index(12);
         assert_eq!(
-            liked_songs_as_list(at_position, &loaded, 10)
+            liked_songs_as_list(at_position, &loaded, 10, false)
                 .offset_uri
                 .as_deref(),
             Some("spotify:track:c")
@@ -18703,6 +20216,7 @@ mod tests {
             PlayRequest::context("spotify:user:me:collection"),
             &loaded,
             0,
+            false,
         );
         assert_eq!(from_top.uris.len(), 3);
         // No song chosen: none is named, so a shuffled play starts anywhere
@@ -18717,26 +20231,30 @@ mod tests {
         let unloaded =
             PlayRequest::context("spotify:user:me:collection").starting_at_uri("spotify:track:z");
         assert_eq!(
-            liked_songs_as_list(unloaded, &loaded, 0).uris,
+            liked_songs_as_list(unloaded, &loaded, 0, false).uris,
             vec!["spotify:track:z"]
         );
 
         let playlist =
             PlayRequest::context("spotify:playlist:p").starting_at_uri("spotify:track:a");
-        let got = liked_songs_as_list(playlist, &loaded, 0);
+        let got = liked_songs_as_list(playlist, &loaded, 0, false);
         assert_eq!(got.context_uri.as_deref(), Some("spotify:playlist:p"));
         assert!(got.uris.is_empty());
 
         // A song that is not a track is never sent on its own.
         let episode =
             PlayRequest::context("spotify:user:me:collection").starting_at_uri("spotify:episode:e");
-        let got = liked_songs_as_list(episode, &loaded, 0);
+        let got = liked_songs_as_list(episode, &loaded, 0, false);
         assert_eq!(got.uris, ["spotify:track:a"]);
         assert_eq!(got.offset_uri, None);
 
         // Nothing loaded and no song named: the request goes as it came.
-        let nothing =
-            liked_songs_as_list(PlayRequest::context("spotify:user:me:collection"), &[], 0);
+        let nothing = liked_songs_as_list(
+            PlayRequest::context("spotify:user:me:collection"),
+            &[],
+            0,
+            false,
+        );
         assert_eq!(
             nothing.context_uri.as_deref(),
             Some("spotify:user:me:collection")
@@ -18751,18 +20269,21 @@ mod tests {
         let mut resumed =
             PlayRequest::context("spotify:user:me:collection").starting_at_uri("spotify:track:b");
         resumed.position_ms = 45_000;
-        let got = liked_songs_as_list(resumed, &loaded, 0);
+        let got = liked_songs_as_list(resumed, &loaded, 0, false);
         assert_eq!(got.position_ms, 45_000);
         assert_eq!(got.offset_uri.as_deref(), Some("spotify:track:b"));
         let mut alone =
             PlayRequest::context("spotify:user:me:collection").starting_at_uri("spotify:track:z");
         alone.position_ms = 1_000;
-        assert_eq!(liked_songs_as_list(alone, &loaded, 0).position_ms, 1_000);
+        assert_eq!(
+            liked_songs_as_list(alone, &loaded, 0, false).position_ms,
+            1_000
+        );
 
         // Positions count every row, songs or not.
         let mixed = ["spotify:track:a", "spotify:local:x", "spotify:track:b"];
         let at = PlayRequest::context("spotify:user:me:collection").starting_at_index(2);
-        let got = liked_songs_as_list(at, &mixed, 0);
+        let got = liked_songs_as_list(at, &mixed, 0, false);
         assert_eq!(got.uris, ["spotify:track:a", "spotify:track:b"]);
         assert_eq!(got.offset_uri.as_deref(), Some("spotify:track:b"));
 
@@ -18771,7 +20292,7 @@ mod tests {
         // no song.
         for (position, base_offset) in [(7, 0), (1, 0), (3, 10)] {
             let at = PlayRequest::context("spotify:user:me:collection").starting_at_index(position);
-            let got = liked_songs_as_list(at, &mixed, base_offset);
+            let got = liked_songs_as_list(at, &mixed, base_offset, false);
             assert_eq!(got.context_uri, None);
             assert_eq!(got.uris.len(), 2);
             assert_eq!(got.offset_uri, None);
@@ -18787,7 +20308,7 @@ mod tests {
         // the chosen one, so a shuffle can reach the whole library.
         let middle =
             PlayRequest::context("spotify:user:me:collection").starting_at_uri("spotify:track:300");
-        let got = liked_songs_as_list(middle, &many, 0);
+        let got = liked_songs_as_list(middle, &many, 0, false);
         assert_eq!(got.context_uri, None);
         assert_eq!(got.uris.len(), 600);
         assert_eq!(got.uris, all);
@@ -18796,24 +20317,53 @@ mod tests {
 
         // A chosen position also keeps the whole list and names its song.
         let at = PlayRequest::context("spotify:user:me:collection").starting_at_index(300);
-        let got = liked_songs_as_list(at, &many, 0);
+        let got = liked_songs_as_list(at, &many, 0, false);
         assert_eq!(got.uris, all);
         assert_eq!(got.offset_uri.as_deref(), Some("spotify:track:300"));
 
         // Near the end the list is not moved back or shortened.
         let late =
             PlayRequest::context("spotify:user:me:collection").starting_at_uri("spotify:track:590");
-        let got = liked_songs_as_list(late, &many, 0);
+        let got = liked_songs_as_list(late, &many, 0, false);
         assert_eq!(got.uris, all);
         assert_eq!(got.offset_uri.as_deref(), Some("spotify:track:590"));
 
         // No chosen song: the whole list still plays in order when shuffle
         // is off, with no offset so a shuffled play can start anywhere.
-        let from_top =
-            liked_songs_as_list(PlayRequest::context("spotify:user:me:collection"), &many, 0);
+        let from_top = liked_songs_as_list(
+            PlayRequest::context("spotify:user:me:collection"),
+            &many,
+            0,
+            false,
+        );
         assert_eq!(from_top.uris, all);
         assert_eq!(from_top.uris[0], "spotify:track:0");
         assert_eq!(from_top.offset_uri, None);
+    }
+
+    /// A library of thousands is cut to a list one request can carry.
+    #[test]
+    fn soloist_liked_songs_list_of_a_large_library_is_capped() {
+        let all: Vec<String> = (0..5050).map(|i| format!("spotify:track:{i}")).collect();
+        let many: Vec<&str> = all.iter().map(String::as_str).collect();
+        let play = |song: usize, shuffle| {
+            let request = PlayRequest::context("spotify:user:me:collection")
+                .starting_at_uri(format!("spotify:track:{song}"));
+            let got = liked_songs_as_list(request, &many, 0, shuffle);
+            assert_eq!(got.uris.len(), MAX_LIKED_URIS);
+            assert_eq!(got.offset_uri.as_deref(), Some(all[song].as_str()));
+            assert!(got.uris.contains(&all[song]));
+            got.uris
+        };
+        // In order: from the chosen song on, moved back near the end.
+        assert_eq!(play(0, false), all[..MAX_LIKED_URIS]);
+        assert_eq!(play(2000, false), all[2000..2000 + MAX_LIKED_URIS]);
+        assert_eq!(play(5049, false), all[5050 - MAX_LIKED_URIS..]);
+        // Shuffled: drawn from every loaded song, none of them twice.
+        let mixed = play(10, true);
+        let distinct: HashSet<&String> = mixed.iter().collect();
+        assert_eq!(distinct.len(), MAX_LIKED_URIS);
+        assert!(all[4000..].iter().any(|uri| distinct.contains(uri)));
     }
 
     #[test]
@@ -19025,6 +20575,227 @@ mod tests {
             draw(&ctx, &mut app);
         }
         assert_eq!(app.page_scroll.as_ref().map(|at| at.1), Some(300.0));
+    }
+
+    #[test]
+    fn panel_minimum_is_reapplied_after_dpi_change() {
+        let ctx = egui::Context::default();
+        let mut app = test_app("panel-minimum-dpi");
+        app.attach(&ctx);
+        crate::demo::populate(&mut app);
+        app.settings.sidebar_visible = false;
+        let mut draw = |scale: f32, monitor: f32| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1064.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+            viewport.native_pixels_per_point = Some(scale);
+            viewport.monitor_size = Some(egui::vec2(monitor, 1920.0));
+            let mut output = ctx.run_ui(input, |ui| app.frame_ui(ui));
+            output.textures_delta.clear();
+            output
+                .viewport_output
+                .values()
+                .flat_map(|viewport| &viewport.commands)
+                .filter_map(|command| match command {
+                    egui::ViewportCommand::MinInnerSize(size) => Some(*size),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            draw(1.5, 1706.0),
+            [egui::vec2(760.0, 520.0)],
+            "apply the base minimum even when no panel raises it"
+        );
+        assert!(draw(1.5, 1706.0).is_empty());
+        assert_eq!(
+            draw(1.0, 1080.0),
+            [egui::vec2(760.0, 520.0)],
+            "a physical minimum set at 150% must be reset on the 100% monitor"
+        );
+        assert!(draw(1.0, 1080.0).is_empty());
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn portrait_panel_sizing_fits_monitor() {
+        for sidebar in [false, true] {
+            for (width, right) in [
+                (760.0, ""),
+                (1064.0, "queue"),
+                (1064.0, "lyrics"),
+                (1078.0, "queue"),
+                (1078.0, "lyrics"),
+            ] {
+                let ctx = egui::Context::default();
+                let mut app = test_app("portrait-panel-sizing");
+                app.attach(&ctx);
+                crate::demo::populate(&mut app);
+                app.settings.sidebar_visible = sidebar;
+                app.settings.sidebar_width = 400.0;
+                app.settings.queue_width = 500.0;
+                app.settings.lyrics_width = 500.0;
+                app.show_queue_panel = right == "queue";
+                app.show_lyrics_panel = right == "lyrics";
+                for _ in 0..3 {
+                    let mut input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 800.0),
+                        )),
+                        ..Default::default()
+                    };
+                    input
+                        .viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .monitor_size = Some(egui::vec2(1080.0, 1920.0));
+                    let mut output = ctx.run_ui(input, |ui| app.frame_ui(ui));
+                    output.textures_delta.clear();
+                    for viewport in output.viewport_output.values() {
+                        for command in &viewport.commands {
+                            if let egui::ViewportCommand::MinInnerSize(size) = command {
+                                assert!(
+                                    size.x >= 760.0 && size.x + 16.0 <= 1080.0,
+                                    "minimum {size:?} does not fit the portrait monitor"
+                                );
+                            }
+                        }
+                    }
+                }
+                let panel_width = |id: &str| {
+                    egui::containers::panel::PanelState::load(&ctx, crate::ui::root_panel_id(id))
+                        .expect("an open panel must be drawn")
+                        .size()
+                        .x
+                };
+                let panels = if sidebar { panel_width("sidebar") } else { 0.0 }
+                    + match right {
+                        "queue" => panel_width("queue-panel"),
+                        "lyrics" => panel_width("lyrics-panel"),
+                        _ => 0.0,
+                    };
+                let page = crate::ui::topbar::least_width(&ctx);
+                assert!(
+                    panels + page <= width + 0.5,
+                    "panels {panels} crowd page {page} at {width}, sidebar={sidebar}, right={right}"
+                );
+                assert_eq!(app.settings.sidebar_width, 400.0);
+                assert_eq!(app.settings.queue_width, 500.0);
+                assert_eq!(app.settings.lyrics_width, 500.0);
+                app.backend.shutdown();
+            }
+        }
+    }
+
+    /// At the minimum a narrow monitor gives the window, beside the Library
+    /// and the Queue, nothing in the top bar is drawn over anything else.
+    #[test]
+    fn the_top_bar_never_overlaps_at_the_minimum_a_narrow_monitor_allows() {
+        use egui::accesskit::Role;
+        // 1080 pixels at 100%, 125% and 150%, and a window tiled anywhere
+        // in between.
+        for (width, monitor) in [
+            (956.0, 1080.0),
+            (900.0, 1080.0),
+            (848.0, 864.0),
+            (800.0, 864.0),
+            (760.0, 720.0),
+        ] {
+            for (reachable, update) in [(true, false), (true, true), (false, true)] {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                let mut app = test_app("narrow-monitor-top-bar");
+                app.attach(&ctx);
+                crate::demo::populate(&mut app);
+                app.network_reachable = reachable;
+                app.search.query = "Bonobo".into();
+                app.show_queue_panel = true;
+                app.update = update.then(|| crate::updates::Release {
+                    version: "9.9.9".into(),
+                    url: "https://example.invalid/release".into(),
+                    published_at: None,
+                });
+                assert!(app.now_playing().is_some_and(|now| !now.local));
+                let mut tree = None;
+                let mut minimum = None;
+                for _ in 0..4 {
+                    let mut input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 800.0),
+                        )),
+                        ..Default::default()
+                    };
+                    input
+                        .viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .monitor_size = Some(egui::vec2(monitor, 1536.0));
+                    let mut output = ctx.run_ui(input, |ui| app.frame_ui(ui));
+                    output.textures_delta.clear();
+                    for command in &output.viewport_output[&egui::ViewportId::ROOT].commands {
+                        if let egui::ViewportCommand::MinInnerSize(size) = command {
+                            minimum = Some(size.x);
+                        }
+                    }
+                    tree = output.platform_output.accesskit_update;
+                }
+                assert!(
+                    minimum.is_some_and(|minimum| minimum <= (monitor - 16.0_f32).max(760.0)),
+                    "the window may be this narrow: {minimum:?}"
+                );
+                let panel = |id: &str| {
+                    egui::containers::panel::PanelState::load(&ctx, crate::ui::root_panel_id(id))
+                        .unwrap()
+                        .size()
+                        .x as f64
+                };
+                let page = panel("sidebar")..=f64::from(width) - panel("queue-panel");
+                // A Mac's window buttons sit above the bar's own row.
+                let bar =
+                    f64::from(crate::theme::top_bar_height() + crate::theme::titlebar_inset(&ctx));
+                let mut controls: Vec<_> = tree
+                    .unwrap()
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        matches!(
+                            node.role(),
+                            Role::Button | Role::TextInput | Role::SearchInput
+                        )
+                    })
+                    .filter_map(|(_, node)| {
+                        Some((node.label().unwrap_or_default().to_owned(), node.bounds()?))
+                    })
+                    .filter(|(_, at)| at.y1 <= bar && at.x0 >= *page.start() && at.x0 < *page.end())
+                    .collect();
+                controls.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
+                assert!(controls.len() >= 4, "{controls:?}");
+                assert!(
+                    controls
+                        .iter()
+                        .any(|(label, _)| label == "What do you want to play?"),
+                    "search stays: {controls:?}"
+                );
+                for pair in controls.windows(2) {
+                    assert!(
+                        pair[0].1.x1 <= pair[1].1.x0 + 0.5,
+                        "{:?} is drawn over {:?} at {width}, online={reachable}, update={update}",
+                        pair[1],
+                        pair[0]
+                    );
+                }
+                let last = &controls.last().unwrap().1;
+                assert!(last.x1 <= *page.end(), "the bar ends inside the page");
+                app.backend.shutdown();
+            }
+        }
     }
 
     #[test]
@@ -19383,6 +21154,7 @@ mod tests {
                     .map(|i| crate::lyrics::Line {
                         at_ms: Some(i * 5000),
                         text: format!("Autoscroll lyric line {i}"),
+                        words: Vec::new(),
                     })
                     .collect(),
                 synced: true,
@@ -19519,6 +21291,7 @@ mod tests {
                     crate::ui::widgets::shelf(
                         ui,
                         &app.palette,
+                        app.locale,
                         "wheel-test-shelf",
                         "Shelf",
                         |ui| {
@@ -19536,6 +21309,260 @@ mod tests {
         }
         assert!(shelf_left < initial_left, "Shift+wheel must move the shelf");
         assert_eq!(page_offset, 0.0, "the enclosing page must stay put");
+    }
+
+    /// One frame of a 1600 point shelf on a 600 point page, as the app draws
+    /// it: the shelf's content, the page's rect, and how far the page has
+    /// scrolled.
+    fn shelf_frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        frame: u32,
+        events: Vec<egui::Event>,
+    ) -> (egui::Rect, egui::Rect, f32) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            time: Some(frame as f64 / 60.0),
+            events,
+            ..Default::default()
+        };
+        let mut content = egui::Rect::NOTHING;
+        let mut page_rect = egui::Rect::NOTHING;
+        let mut page_offset = 0.0;
+        let mut output = ctx.run_ui(input, |ui| {
+            app.scrolling.apply(ui.ctx());
+            let page = egui::ScrollArea::vertical().show(ui, |ui| {
+                page_rect = ui.available_rect_before_wrap();
+                crate::ui::widgets::shelf(
+                    ui,
+                    &app.palette,
+                    app.locale,
+                    "paged-test-shelf",
+                    "Shelf",
+                    |ui| {
+                        content = ui.allocate_space(egui::vec2(1600.0, 228.0)).1;
+                    },
+                );
+                ui.allocate_space(egui::vec2(100.0, 1200.0));
+            });
+            page_offset = page.state.clamped_offset().y;
+        });
+        output.textures_delta.clear();
+        (content, page_rect, page_offset)
+    }
+
+    /// The primary button going down or up at `pos`.
+    fn primary(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// A row partly below the window still centres its arrow on the whole
+    /// card.
+    #[test]
+    fn a_shelf_at_the_bottom_keeps_its_arrow_centred_on_the_row() {
+        let app = headless_app();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            events: vec![egui::Event::PointerMoved(egui::pos2(300.0, 350.0))],
+            ..Default::default()
+        };
+        let mut content = egui::Rect::NOTHING;
+        let mut arrow = egui::Id::NULL;
+        let mut output = ctx.run_ui(input, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_space(200.0);
+                let id = "partly-visible";
+                arrow = ui
+                    .make_persistent_id(("shelf", id))
+                    .with(("arrow", 1_usize));
+                crate::ui::widgets::shelf(ui, &app.palette, app.locale, id, "Shelf", |ui| {
+                    content = ui.allocate_space(egui::vec2(1600.0, 228.0)).1;
+                });
+            });
+        });
+        output.textures_delta.clear();
+        assert!(content.bottom() > 400.0 && content.center().y < 400.0);
+        let button = ctx
+            .read_response(arrow)
+            .expect("arrow under the pointer's row");
+        assert!((button.rect.center().y - content.center().y).abs() < 1.0);
+    }
+
+    /// At rest nothing covers a shelf's cards. The arrows come while the
+    /// pointer is over the row or the keyboard is in it, only over an edge
+    /// with more beyond it, and a trackpad scrolls the shelf all the same.
+    #[test]
+    fn a_shelfs_arrows_show_only_for_the_pointer_or_the_keyboard() {
+        let app = headless_app();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut time = 0.0;
+        // Which arrows a settled shelf shows after `events`: back and on.
+        let mut arrows = |events: Vec<egui::Event>| {
+            let mut shelf_id = egui::Id::NULL;
+            let mut content = egui::Rect::NOTHING;
+            for events in std::iter::once(events).chain(std::iter::repeat_n(vec![], 60)) {
+                time += 1.0 / 60.0;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 400.0),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let id = "resting-shelf";
+                    shelf_id = ui.make_persistent_id(("shelf", id));
+                    crate::ui::widgets::shelf(ui, &app.palette, app.locale, id, "Shelf", |ui| {
+                        let first = ui.add_sized([200.0, 228.0], egui::Button::new("Card"));
+                        content = first.rect;
+                        ui.allocate_space(egui::vec2(1400.0, 228.0));
+                    });
+                    ui.add(egui::Button::new("Below the shelf"));
+                });
+                output.textures_delta.clear();
+            }
+            let shown = |index: usize| ctx.read_response(shelf_id.with(("arrow", index))).is_some();
+            ([shown(0), shown(1)], content)
+        };
+        let tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        let (at_rest, card) = arrows(vec![]);
+        assert_eq!(at_rest, [false, false], "nothing covers a shelf at rest");
+        let over = egui::Event::PointerMoved(card.center());
+        assert_eq!(arrows(vec![over]).0, [false, true], "pointer over the row");
+        let away = egui::pos2(300.0, 390.0);
+        assert_eq!(
+            arrows(vec![egui::Event::PointerMoved(away)]).0,
+            [false, false],
+            "pointer below the row"
+        );
+        assert_eq!(arrows(vec![tab]).0, [false, true], "keyboard in the row");
+        ctx.memory_mut(|memory| {
+            if let Some(focused) = memory.focused() {
+                memory.surrender_focus(focused);
+            }
+        });
+        assert_eq!(arrows(vec![]).0, [false, false], "keyboard gone");
+
+        let swipe = |x: f32| {
+            vec![
+                egui::Event::PointerMoved(card.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(x, 0.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let (shown, moved) = arrows(swipe(-300.0));
+        assert!(moved.left() < card.left() - 200.0, "a swipe scrolls it");
+        assert_eq!(shown, [true, true], "more both ways");
+        assert_eq!(arrows(swipe(-3000.0)).0, [true, false], "at its end");
+    }
+
+    /// A shelf draws no scroll bar: a round arrow over an edge with more
+    /// beyond it glides the shelf a page that way, and there is none over
+    /// an edge with nothing beyond it.
+    #[test]
+    fn a_shelf_pages_with_the_arrows_over_its_edges() {
+        let mut app = headless_app();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let (start, page, _) = shelf_frame(&mut app, &ctx, 0, vec![]);
+        // A full card includes its captions. Its centre sits below the
+        // cover's centre by more than the radius of the arrow.
+        let y = start.center().y;
+        let left = egui::pos2(page.left() + 24.0, y);
+        let right = egui::pos2(page.right() - 24.0, y);
+        let mut frame = 1;
+        let mut click = |app: &mut App, at: egui::Pos2| {
+            let mut shelf = start;
+            let steps = [
+                vec![egui::Event::PointerMoved(at)],
+                vec![primary(at, true)],
+                vec![primary(at, false)],
+            ];
+            for events in steps.into_iter().chain(std::iter::repeat_n(vec![], 90)) {
+                shelf = shelf_frame(app, &ctx, frame, events).0;
+                frame += 1;
+            }
+            shelf.left()
+        };
+
+        assert_eq!(
+            click(&mut app, left),
+            start.left(),
+            "a shelf at its start has no arrow back"
+        );
+        let paged = click(&mut app, right);
+        assert!(
+            (start.left() - paged - page.width()).abs() < 2.0,
+            "the right arrow glides the shelf a page on: moved {} of {}",
+            start.left() - paged,
+            page.width()
+        );
+        let back = click(&mut app, left);
+        assert!(
+            (back - start.left()).abs() < 2.0,
+            "the left arrow glides it back: {back} against {}",
+            start.left()
+        );
+    }
+
+    /// Dragging a shelf's cards scrolls the shelf, as on a touch screen,
+    /// and leaves the page where it was.
+    #[test]
+    fn a_shelf_scrolls_when_its_cards_are_dragged() {
+        let mut app = headless_app();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let (start, page, _) = shelf_frame(&mut app, &ctx, 0, vec![]);
+        let from = egui::pos2(page.center().x, start.center().y);
+        let to = from - egui::vec2(200.0, 0.0);
+        let mut steps = vec![
+            vec![egui::Event::PointerMoved(from)],
+            vec![primary(from, true)],
+        ];
+        for step in 1..=10 {
+            let at = from - egui::vec2(20.0 * step as f32, 0.0);
+            steps.push(vec![egui::Event::PointerMoved(at)]);
+        }
+        steps.push(vec![primary(to, false)]);
+        let mut shelf = start;
+        let mut page_offset = 0.0;
+        for (frame, events) in (1..).zip(steps) {
+            (shelf, _, page_offset) = shelf_frame(&mut app, &ctx, frame, events);
+        }
+        assert!(
+            start.left() - shelf.left() > 100.0,
+            "dragging the cards must scroll the shelf: moved {}",
+            start.left() - shelf.left()
+        );
+        assert_eq!(page_offset, 0.0, "the page must stay put");
     }
 
     /// A song playing from one playlist is an ordinary row in another that
@@ -21724,6 +23751,67 @@ mod tests {
         assert!(app.backend.take_playlist_item_requests().is_empty());
     }
 
+    /// A playlist taken out of the library keeps its page open, since it
+    /// still plays and can be added back there. Deleting one's own leaves
+    /// it, with nothing left to show.
+    #[test]
+    fn a_playlist_taken_out_of_the_library_stays_open() {
+        for (owner, stays) in [("bob", true), ("alice", false)] {
+            let mut app = listener_app();
+            app.open(Page::Playlist("pl".into()));
+            app.playlist_pages.insert(
+                "pl".into(),
+                PlaylistPage {
+                    playlist: Loadable::Loaded(Playlist {
+                        id: "pl".into(),
+                        owner: crate::api::models::Owner {
+                            id: Some(owner.into()),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+            app.handle_api(ApiResponse::PlaylistFollowChanged {
+                id: "pl".into(),
+                followed: false,
+                result: Ok(()),
+            });
+            let expected = if stays {
+                Page::Playlist("pl".into())
+            } else {
+                Page::Home
+            };
+            assert_eq!(app.page(), &expected, "a playlist {owner} owns");
+        }
+    }
+
+    /// Deleting one's own playlist leaves its page even while the page is
+    /// still loading or failed to load, with no header to name the owner.
+    #[test]
+    fn a_deleted_playlist_leaves_a_page_that_has_not_loaded() {
+        for playlist in [Loadable::Loading, Loadable::Failed("offline".into())] {
+            let mut app = listener_app();
+            let ctx = egui::Context::default();
+            app.open(Page::Playlist("pl".into()));
+            app.playlist_pages.insert(
+                "pl".into(),
+                PlaylistPage {
+                    playlist,
+                    ..Default::default()
+                },
+            );
+            app.apply(Action::DeletePlaylist("pl".into()), &ctx);
+            app.handle_api(ApiResponse::PlaylistFollowChanged {
+                id: "pl".into(),
+                followed: false,
+                result: Ok(()),
+            });
+            assert_eq!(app.page(), &Page::Home);
+        }
+    }
+
     /// A deletion Spotify refused is forgotten: the next list shows the
     /// playlist again.
     #[test]
@@ -22934,6 +25022,111 @@ mod tests {
         );
     }
 
+    /// A playlist row keeps the adder's Spotify id beside the display name,
+    /// so the table can paint the picture the name lookup found for it.
+    #[test]
+    fn a_playlist_row_keeps_the_adder_id_for_its_picture() {
+        use crate::api::models::{PlaylistItem, Track, UserRef};
+        let mut app = test_app("adder-avatar-rows");
+        app.backend.set_offline(true);
+        app.user_names.insert("kasia".into(), Some("Kasia".into()));
+        app.user_names.insert("sam".into(), Some("Sam".into()));
+        app.set_user_image("kasia".into(), Some("https://i.scdn.co/image/k".into()));
+        app.set_user_image("sam".into(), None);
+        let item = |uri: &str, adder: &str| PlaylistItem {
+            item: Some(PlayableItem::Track(Track {
+                uri: uri.into(),
+                name: uri.into(),
+                ..Default::default()
+            })),
+            added_by: Some(UserRef {
+                id: Some(adder.into()),
+            }),
+            ..Default::default()
+        };
+        let list = crate::model::PagedList {
+            items: vec![
+                item("spotify:track:one", "kasia"),
+                item("spotify:track:two", "sam"),
+            ],
+            total: Some(2),
+            revision: 1,
+            ..Default::default()
+        };
+        let (rows, _, _) = crate::ui::collection::playlist_cached_table_items(
+            &mut app,
+            "collab",
+            1,
+            &list,
+            Some("owner"),
+            "Owner",
+        );
+        let first = rows[0].2.as_ref().expect("Kasia added the first row");
+        assert_eq!(first.name, "Kasia");
+        assert_eq!(first.id.as_deref(), Some("kasia"));
+        assert_eq!(
+            crate::ui::widgets::adder_avatar(&app, first.id.as_deref()),
+            Some("https://i.scdn.co/image/k")
+        );
+        let second = rows[1].2.as_ref().expect("Sam added the second row");
+        assert_eq!(second.name, "Sam");
+        assert_eq!(second.id.as_deref(), Some("sam"));
+        assert_eq!(
+            crate::ui::widgets::adder_avatar(&app, second.id.as_deref()),
+            None,
+            "no picture means the round placeholder stands in"
+        );
+        app.backend.shutdown();
+    }
+
+    /// `Me` seeds the signed-in account, so an optimistic "added by me" row
+    /// resolves its name and picture without waiting for a separate lookup.
+    #[test]
+    fn me_seeds_the_signed_in_adder_for_optimistic_rows() {
+        use crate::api::models::{PlaylistItem, Track, UserRef};
+        let mut app = test_app("adder-avatar-me");
+        app.backend.set_offline(true);
+        let picture = "https://i.scdn.co/image/me";
+        app.handle_api(ApiResponse::Me(Ok(User {
+            id: "alice".into(),
+            display_name: Some("Alice".into()),
+            images: vec![Image {
+                url: picture.into(),
+                width: Some(64),
+                height: Some(64),
+            }],
+            ..Default::default()
+        })));
+        let list = crate::model::PagedList {
+            items: vec![PlaylistItem {
+                item: Some(PlayableItem::Track(Track {
+                    uri: "spotify:track:added".into(),
+                    name: "Added".into(),
+                    ..Default::default()
+                })),
+                // add_to_playlist_now keeps only the id while the request runs.
+                added_by: Some(UserRef {
+                    id: Some("alice".into()),
+                }),
+                ..Default::default()
+            }],
+            total: Some(1),
+            revision: 1,
+            ..Default::default()
+        };
+        let (rows, _, _) = crate::ui::collection::playlist_cached_table_items(
+            &mut app, "collab", 1, &list, None, "",
+        );
+        let adder = rows[0].2.as_ref().expect("the optimistic row has an adder");
+        assert_eq!(adder.name, "Alice");
+        assert_eq!(
+            crate::ui::widgets::adder_avatar(&app, adder.id.as_deref()),
+            Some(picture),
+            "the signed-in user's picture resolves without a lookup"
+        );
+        app.backend.shutdown();
+    }
+
     /// The streaming session carries no cover for a playlist without one
     /// of its own, where the Web API composes a mosaic; the library list
     /// holds that mosaic, in whichever order the answers arrive.
@@ -23812,6 +26005,217 @@ mod tests {
         );
     }
 
+    /// A local file plays under its own tags: the track cache answers by
+    /// the URI's last segment, and a local URI's last segment is a
+    /// duration, so a queue row filed under it must never stand in for
+    /// the live metadata.
+    #[test]
+    fn a_local_track_never_borrows_the_track_cache() {
+        use crate::api::models::{Album, ArtistRef, Track};
+        let mut app = headless_app();
+        // A queue row for a local file, cached by the duration the way
+        // popping the queue head does.
+        app.track_cache.insert(
+            "180".into(),
+            Track {
+                id: Some("whatever".into()),
+                name: "Cached Name".into(),
+                artists: vec![ArtistRef {
+                    id: Some("cached-artist".into()),
+                    name: "Cached Artist".into(),
+                    uri: None,
+                }],
+                album: Some(Album {
+                    id: "cached-album".into(),
+                    name: "Cached Album".into(),
+                    ..Default::default()
+                }),
+                duration_ms: 180_000,
+                ..Default::default()
+            },
+        );
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:local:Live Artist:Live Album:Live Title:180".into(),
+            title: "Live Title".into(),
+            artists: vec![ArtistRef {
+                id: None,
+                name: "Live Artist".into(),
+                uri: None,
+            }],
+            album: "Live Album".into(),
+            duration_ms: 180_000,
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        let now = app.now_playing_live().expect("the local song plays");
+        assert_eq!(
+            now.subtitle, "Live Artist",
+            "the tags name the song, not the cache"
+        );
+        assert_eq!(now.artists.len(), 1);
+        assert_eq!(now.artists[0].name, "Live Artist");
+        assert_eq!(now.artists[0].id, None);
+        assert_eq!(now.album_id, None, "the cache does not name the album");
+        app.backend.shutdown();
+    }
+
+    /// The item built for the playing song reads the live tags too: the
+    /// queue's menus and drags take their track from here, so a duration
+    /// collision in the cache must not hand them another song.
+    #[test]
+    fn the_playing_item_of_a_local_file_never_borrows_the_cache() {
+        use crate::api::models::{ArtistRef, Track};
+        let mut app = headless_app();
+        app.track_cache.insert(
+            "180".into(),
+            Track {
+                id: Some("whatever".into()),
+                uri: "spotify:local:Cached Artist:Cached Album:Cached Name:180".into(),
+                name: "Cached Name".into(),
+                artists: vec![ArtistRef {
+                    id: Some("cached-artist".into()),
+                    name: "Cached Artist".into(),
+                    uri: None,
+                }],
+                duration_ms: 180_000,
+                ..Default::default()
+            },
+        );
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:local:Live Artist:Live Album:Live Title:180".into(),
+            title: "Live Title".into(),
+            artists: vec![ArtistRef {
+                id: None,
+                name: "Live Artist".into(),
+                uri: None,
+            }],
+            album: "Live Album".into(),
+            duration_ms: 180_000,
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        let Some(crate::api::models::PlayableItem::Track(item)) = app.now_playing_item() else {
+            panic!("the local song has an item");
+        };
+        assert_eq!(item.name, "Live Title", "the tags name the item");
+        assert_eq!(
+            item.uri,
+            "spotify:local:Live Artist:Live Album:Live Title:180"
+        );
+        assert_eq!(item.artists[0].name, "Live Artist");
+        app.backend.shutdown();
+    }
+
+    /// The optimistic preview keeps working for a local file whose queue
+    /// row is already cached: the row is the same song, so its album id
+    /// and artists stand in until the file's own tags load.
+    #[test]
+    fn a_matching_local_queue_row_still_lends_its_credits() {
+        use crate::api::models::{Album, ArtistRef, Track};
+        let mut app = headless_app();
+        app.track_cache.insert(
+            "180".into(),
+            Track {
+                id: Some("whatever".into()),
+                uri: "spotify:local:Live Artist:Live Album:Live Title:180".into(),
+                name: "Live Title".into(),
+                artists: vec![ArtistRef {
+                    id: None,
+                    name: "Live Artist".into(),
+                    uri: None,
+                }],
+                album: Some(Album {
+                    id: "row-album".into(),
+                    ..Default::default()
+                }),
+                duration_ms: 180_000,
+                ..Default::default()
+            },
+        );
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:local:Live Artist:Live Album:Live Title:180".into(),
+            title: "Live Title".into(),
+            artists: vec![ArtistRef {
+                id: None,
+                name: "Live Artist".into(),
+                uri: None,
+            }],
+            album: "Live Album".into(),
+            duration_ms: 180_000,
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        let now = app.now_playing_live().expect("the local song plays");
+        assert_eq!(
+            now.album_id,
+            Some("row-album".to_string()),
+            "the matching row's album stands in"
+        );
+        assert_eq!(now.artists[0].name, "Live Artist");
+        app.backend.shutdown();
+    }
+
+    /// The resume and double-click previews read the cache only for the
+    /// song they were asked about: a row cached under another local
+    /// file's matching duration stays out.
+    #[test]
+    fn the_preview_reads_the_cache_only_for_the_same_song() {
+        use crate::api::models::{ArtistRef, Track};
+        let mut app = headless_app();
+        app.track_cache.insert(
+            "180".into(),
+            Track {
+                uri: "spotify:local:Live Artist:Live Album:Live Title:180".into(),
+                name: "Live Title".into(),
+                artists: vec![ArtistRef {
+                    id: None,
+                    name: "Live Artist".into(),
+                    uri: None,
+                }],
+                duration_ms: 180_000,
+                ..Default::default()
+            },
+        );
+        let now = app
+            .cached_track_preview("spotify:local:Live Artist:Live Album:Live Title:180", 0)
+            .expect("the same song's row is used");
+        assert_eq!(now.title, "Live Title");
+        assert!(
+            app.cached_track_preview("spotify:local:Other Artist:Other Album:Other Title:180", 0)
+                .is_none(),
+            "a different song under the same duration stays out"
+        );
+        app.backend.shutdown();
+    }
+
+    /// A market relink keeps its optimistic preview: the release Spotify
+    /// substituted for the requested track counts as that track, so the
+    /// strict URI match does not turn it away.
+    #[test]
+    fn a_relinked_track_answers_for_the_uri_it_was_asked_for() {
+        use crate::api::models::{LinkedTrack, Track};
+        let mut app = headless_app();
+        app.track_cache.insert(
+            "old".into(),
+            Track {
+                id: Some("new".into()),
+                uri: "spotify:track:new".into(),
+                name: "Karma Police".into(),
+                linked_from: Some(LinkedTrack {
+                    id: Some("old".into()),
+                    uri: "spotify:track:old".into(),
+                }),
+                duration_ms: 264_000,
+                ..Default::default()
+            },
+        );
+        let now = app
+            .cached_track_preview("spotify:track:old", 0)
+            .expect("the relinked track previews");
+        assert_eq!(now.title, "Karma Police");
+        app.backend.shutdown();
+    }
+
     /// Dragging the bar before pressing play moves where play will land.
     #[test]
     fn seeking_the_remembered_song_moves_the_resume_point() {
@@ -23844,6 +26248,791 @@ mod tests {
             request.position_ms, 19_566,
             "the song resumes where it stopped, not at zero"
         );
+    }
+
+    /// A play queued behind a connecting engine must not replace the pause
+    /// control of a song that is already playing (#1324).
+    #[test]
+    fn a_playing_song_keeps_its_pause_control_while_a_play_is_queued() {
+        let mut app = headless_app();
+        app.frame_now = Some(NowPlaying {
+            local: true,
+            device_name: None,
+            device_kind: None,
+            uri: "spotify:track:playing".into(),
+            id: None,
+            title: String::new(),
+            artists: Vec::new(),
+            subtitle: String::new(),
+            album_name: String::new(),
+            album_id: None,
+            show_id: None,
+            art_url: None,
+            art_small: None,
+            duration_ms: 200_000,
+            position_ms: 1_000,
+            playing: true,
+            loading: false,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            volume_percent: 50,
+            can_control: true,
+            can_set_volume: true,
+            is_episode: false,
+            resuming: false,
+        });
+        app.queued_play = Some(PlayRequest::tracks(vec!["spotify:track:next".into()]));
+        app.set_play_pending(vec!["spotify:track:next".into()]);
+        let now = app.now_playing().expect("the restored song is showing");
+        assert!(app.any_play_pending());
+        assert!(now.playing);
+        assert!(!crate::ui::player_bar::transport_shows_spinner(
+            &app,
+            Some(&now),
+        ));
+    }
+
+    /// Play and a song pick spin until Spotify reacts, though both show as
+    /// playing at once. The same pick held for a connecting engine keeps the
+    /// pause control, which cancels it (#1324).
+    #[test]
+    fn only_a_held_play_takes_the_spinner_away() {
+        let spins = |app: &App| {
+            let now = app.now_playing().expect("a song is showing");
+            assert!(now.playing, "a play shows as playing at once");
+            crate::ui::player_bar::transport_shows_spinner(app, Some(&now))
+        };
+        let song = |id: &str| Track {
+            id: Some(id.into()),
+            uri: format!("spotify:track:{id}"),
+            name: id.into(),
+            duration_ms: 200_000,
+            ..Default::default()
+        };
+        let mut app = headless_app();
+        app.track_cache.insert("picked".into(), song("picked"));
+        app.remote = Some(RemoteSnapshot {
+            state: PlaybackState {
+                device: Some(Device {
+                    id: Some("remote1".into()),
+                    is_active: true,
+                    ..Default::default()
+                }),
+                is_playing: false,
+                item: Some(PlayableItem::Track(song("paused"))),
+                ..Default::default()
+            },
+            received_at: Instant::now(),
+        });
+        app.toggle_play();
+        assert!(spins(&app), "Play on another device spins");
+        app.start_play(
+            PlayRequest::tracks(vec!["spotify:track:picked".into()]),
+            false,
+        );
+        assert!(!app.play_held());
+        assert!(spins(&app), "a song picked on another device spins");
+        app.backend.shutdown();
+
+        let local = |connected| {
+            let mut app = headless_app();
+            app.track_cache.insert("picked".into(), song("picked"));
+            app.local = LocalState {
+                connected,
+                playback: Playback::Playing,
+                track: Some(crate::player::LocalTrack {
+                    uri: "spotify:track:playing".into(),
+                    duration_ms: 200_000,
+                    ..Default::default()
+                }),
+                track_sequence: 1,
+                ..Default::default()
+            };
+            assert_eq!(app.target(), Target::Local);
+            app.start_play(
+                PlayRequest::tracks(vec!["spotify:track:picked".into()]),
+                false,
+            );
+            app
+        };
+        let mut app = local(true);
+        assert!(!app.play_held());
+        assert!(spins(&app), "a song picked on this computer spins");
+        app.backend.shutdown();
+        let mut app = local(false);
+        assert!(app.play_held(), "the engine is still connecting");
+        assert!(!spins(&app), "a held pick can be paused");
+        app.backend.shutdown();
+    }
+
+    /// A requested song is still loading: its preview spins, unless the
+    /// request is held for a connecting engine (#1324).
+    #[test]
+    fn a_requested_track_preview_keeps_the_pause_control_only_while_held() {
+        let mut app = headless_app();
+        app.remote = Some(RemoteSnapshot {
+            state: PlaybackState {
+                device: Some(Device {
+                    id: Some("remote1".into()),
+                    is_active: true,
+                    ..Default::default()
+                }),
+                is_playing: true,
+                item: Some(PlayableItem::Track(Track {
+                    id: Some("other".into()),
+                    uri: "spotify:track:other".into(),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+            received_at: Instant::now(),
+        });
+        app.track_cache.insert(
+            "requested".into(),
+            Track {
+                id: Some("requested".into()),
+                uri: "spotify:track:requested".into(),
+                name: "Requested".into(),
+                duration_ms: 200_000,
+                ..Default::default()
+            },
+        );
+        app.intent_track = Some(TrackIntent {
+            uri: "spotify:track:requested".into(),
+            position_ms: 0,
+            at: Instant::now(),
+            confirmation: TrackConfirmation::Local,
+            previous_remote: None,
+        });
+        let now = app.now_playing().expect("the requested song is showing");
+        assert_eq!(now.uri, "spotify:track:requested");
+        assert!(now.loading, "the requested song is still loading");
+        assert!(now.playing, "another song is already playing");
+        assert!(
+            crate::ui::player_bar::transport_shows_spinner(&app, Some(&now)),
+            "a song picked in ordinary use spins until it starts"
+        );
+        app.queued_play = Some(PlayRequest::tracks(vec!["spotify:track:requested".into()]));
+        let now = app.now_playing().expect("the requested song is showing");
+        assert!(now.loading && now.playing);
+        assert!(
+            !crate::ui::player_bar::transport_shows_spinner(&app, Some(&now)),
+            "a pick held for a connecting engine keeps the pause control"
+        );
+    }
+
+    /// A pause on another device cancels a play still waiting for this
+    /// computer's engine, so the engine connecting cannot start it (#1324).
+    #[test]
+    fn pausing_another_device_cancels_a_queued_play() {
+        let mut app = headless_app();
+        app.remote = Some(RemoteSnapshot {
+            state: PlaybackState {
+                device: Some(Device {
+                    id: Some("remote1".into()),
+                    is_active: true,
+                    ..Default::default()
+                }),
+                is_playing: true,
+                item: Some(PlayableItem::Track(Track {
+                    id: Some("playing".into()),
+                    uri: "spotify:track:playing".into(),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+            received_at: Instant::now(),
+        });
+        app.queued_play = Some(PlayRequest::tracks(vec!["spotify:track:queued".into()]));
+        app.set_play_pending(vec!["spotify:track:queued".into()]);
+        assert_eq!(app.target(), Target::Remote(Some("remote1".into())));
+
+        app.toggle_play();
+
+        assert!(
+            app.queued_play.is_none(),
+            "the pause cancels the queued play"
+        );
+        assert!(
+            !app.play_pending("spotify:track:queued"),
+            "nothing is left pending for the cancelled request"
+        );
+        app.handle_playback(LocalPlayback::Ready {
+            device_id: "local".into(),
+        });
+        assert!(
+            app.backend.take_remote_play_requests().is_empty(),
+            "the engine coming up must not start the cancelled play"
+        );
+        app.backend.shutdown();
+    }
+
+    /// Pausing this computer's song cancels a play still waiting for the
+    /// engine, so the engine reconnecting cannot start it (#1324).
+    #[test]
+    fn pausing_a_local_song_cancels_a_queued_play() {
+        let mut app = headless_app();
+        app.local = LocalState {
+            connected: true,
+            playback: Playback::Playing,
+            track: Some(crate::player::LocalTrack {
+                uri: "spotify:track:playing".into(),
+                duration_ms: 200_000,
+                ..Default::default()
+            }),
+            track_sequence: 1,
+            ..Default::default()
+        };
+        app.queued_play = Some(PlayRequest::tracks(vec!["spotify:track:queued".into()]));
+        app.set_play_pending(vec!["spotify:track:queued".into()]);
+        assert_eq!(app.target(), Target::Local);
+
+        app.toggle_play();
+
+        assert!(
+            app.queued_play.is_none(),
+            "the pause cancels the queued play"
+        );
+        assert!(!app.play_pending("spotify:track:queued"));
+        assert!(matches!(
+            app.backend.take_player_commands().as_slice(),
+            [PlayerCommand::Toggle]
+        ));
+        app.handle_playback(LocalPlayback::Ready {
+            device_id: "local".into(),
+        });
+        assert!(
+            !app.backend
+                .take_player_commands()
+                .iter()
+                .any(|command| matches!(command, PlayerCommand::Load(_))),
+            "the engine coming up must not start the cancelled play"
+        );
+        app.backend.shutdown();
+    }
+
+    /// A pause after the engine dropped must leave a retained paused song
+    /// paused instead of toggling it back to playing (#1324).
+    #[test]
+    fn a_pause_after_a_disconnect_leaves_the_retained_song_paused() {
+        let mut app = headless_app();
+        app.local = LocalState {
+            connected: false,
+            playback: Playback::Paused,
+            track: Some(crate::player::LocalTrack {
+                uri: "spotify:track:old".into(),
+                duration_ms: 200_000,
+                ..Default::default()
+            }),
+            track_sequence: 1,
+            ..Default::default()
+        };
+        app.track_cache.insert(
+            "requested".into(),
+            Track {
+                id: Some("requested".into()),
+                uri: "spotify:track:requested".into(),
+                name: "Requested".into(),
+                duration_ms: 200_000,
+                ..Default::default()
+            },
+        );
+        app.intent_track = Some(TrackIntent {
+            uri: "spotify:track:requested".into(),
+            position_ms: 0,
+            at: Instant::now(),
+            confirmation: TrackConfirmation::Local,
+            previous_remote: None,
+        });
+        app.queued_play = Some(PlayRequest::tracks(vec!["spotify:track:requested".into()]));
+        app.set_play_pending(vec!["spotify:track:requested".into()]);
+        assert_eq!(app.target(), Target::Local);
+        assert!(app.now_playing().is_some_and(|now| now.playing));
+
+        app.toggle_play();
+
+        assert!(
+            app.queued_play.is_none(),
+            "the pause cancels the queued play"
+        );
+        assert!(
+            app.backend.take_player_commands().is_empty(),
+            "the paused retained song must not be toggled"
+        );
+        assert_eq!(app.local.playback, Playback::Paused);
+        app.local.connected = true;
+        app.handle_playback(LocalPlayback::Ready {
+            device_id: "local".into(),
+        });
+        assert!(
+            app.backend.take_player_commands().is_empty(),
+            "the engine reconnecting must not start either song"
+        );
+        app.backend.shutdown();
+    }
+
+    /// A Pause right after a local Play, before the engine reports Playing,
+    /// reverses that play instead of being dropped (#1324).
+    #[test]
+    fn a_pause_reverses_a_pending_local_play() {
+        let mut app = headless_app();
+        app.local = LocalState {
+            connected: true,
+            playback: Playback::Paused,
+            track: Some(crate::player::LocalTrack {
+                uri: "spotify:track:old".into(),
+                duration_ms: 200_000,
+                ..Default::default()
+            }),
+            track_sequence: 1,
+            ..Default::default()
+        };
+        assert!(!app.now_playing().is_some_and(|now| now.playing));
+
+        app.toggle_play();
+
+        assert!(
+            app.optimistic_playing.is_some_and(|(playing, _)| playing),
+            "the Play is pending"
+        );
+        assert!(matches!(
+            app.backend.take_player_commands().as_slice(),
+            [PlayerCommand::Toggle]
+        ));
+        assert!(app.now_playing().is_some_and(|now| now.playing));
+
+        app.toggle_play();
+
+        assert!(
+            app.optimistic_playing.is_some_and(|(playing, _)| !playing),
+            "the Pause reverses the pending Play"
+        );
+        assert!(
+            matches!(
+                app.backend.take_player_commands().as_slice(),
+                [PlayerCommand::Toggle]
+            ),
+            "the Pause reaches the local player"
+        );
+        app.handle_playback(LocalPlayback::Ready {
+            device_id: "local".into(),
+        });
+        assert!(
+            app.backend.take_player_commands().is_empty(),
+            "the engine becoming ready must not start the reversed play"
+        );
+        app.backend.shutdown();
+    }
+
+    /// A remote pause drops the cancelled request's preview, so the player
+    /// bar shows the song actually playing instead (#1324).
+    #[test]
+    fn a_remote_pause_returns_the_preview_to_the_actual_song() {
+        let mut app = headless_app();
+        app.remote = Some(RemoteSnapshot {
+            state: PlaybackState {
+                device: Some(Device {
+                    id: Some("remote1".into()),
+                    is_active: true,
+                    ..Default::default()
+                }),
+                is_playing: true,
+                item: Some(PlayableItem::Track(Track {
+                    id: Some("actual".into()),
+                    uri: "spotify:track:actual".into(),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+            received_at: Instant::now(),
+        });
+        app.track_cache.insert(
+            "requested".into(),
+            Track {
+                id: Some("requested".into()),
+                uri: "spotify:track:requested".into(),
+                name: "Requested".into(),
+                duration_ms: 200_000,
+                ..Default::default()
+            },
+        );
+        app.intent_track = Some(TrackIntent {
+            uri: "spotify:track:requested".into(),
+            position_ms: 0,
+            at: Instant::now(),
+            confirmation: TrackConfirmation::Local,
+            previous_remote: None,
+        });
+        app.queued_play = Some(PlayRequest::tracks(vec!["spotify:track:requested".into()]));
+        app.set_play_pending(vec!["spotify:track:requested".into()]);
+        assert_eq!(
+            app.now_playing().expect("the requested song previews").uri,
+            "spotify:track:requested"
+        );
+
+        app.toggle_play();
+
+        let now = app
+            .now_playing()
+            .expect("the actual remote song is showing");
+        assert_eq!(now.uri, "spotify:track:actual");
+        assert!(
+            !now.loading,
+            "the cancelled request no longer previews as loading"
+        );
+        assert!(app.intent_track.is_none());
+        assert!(app.queued_play.is_none());
+        app.backend.shutdown();
+    }
+
+    /// A cold-start pause cancels the restored track waiting for the engine,
+    /// instead of queueing the same resume again (#1324).
+    #[test]
+    fn a_cold_start_pause_cancels_the_queued_restored_track() {
+        let mut app = headless_app();
+        app.local_ready = false;
+        app.local_playback = LocalPlayback::Connecting;
+        app.resume_context = Some("spotify:playlist:old".into());
+        app.resume_track = Some("spotify:track:restored".into());
+        app.resume_position_ms = 19_566;
+        app.track_cache.insert(
+            "restored".into(),
+            Track {
+                id: Some("restored".into()),
+                uri: "spotify:track:restored".into(),
+                name: "Restored".into(),
+                duration_ms: 200_000,
+                ..Default::default()
+            },
+        );
+        assert!(!app.now_playing().is_some_and(|now| now.playing));
+
+        app.toggle_play();
+
+        assert!(
+            app.queued_play.is_some(),
+            "the initial Play waits for the engine"
+        );
+        assert!(
+            app.assumed_context.is_some(),
+            "the resume assumed a context"
+        );
+        assert!(app.resume_load.is_some(), "the resume remembers its place");
+        assert!(app.now_playing().is_some_and(|now| now.playing));
+
+        app.toggle_play();
+
+        assert!(app.queued_play.is_none(), "the pause cancels the wait");
+        assert!(app.queue_start_pending.is_none(), "no queue start remains");
+        assert!(app.resume_load.is_none(), "no cancelled resume remains");
+        assert!(
+            app.assumed_context.is_none(),
+            "the cancelled context expectation is gone"
+        );
+        assert!(app.intent_track.is_none(), "no cancelled preview remains");
+        assert!(app.backend.take_player_commands().is_empty());
+        app.backend.shutdown();
+    }
+
+    /// The initial Play on a cold start still resumes the restored track
+    /// when nothing is queued (#1324).
+    #[test]
+    fn a_cold_start_play_still_resumes_the_restored_track() {
+        let mut app = headless_app();
+        app.local_ready = false;
+        app.local_playback = LocalPlayback::Connecting;
+        app.resume_context = Some("spotify:playlist:old".into());
+        app.resume_track = Some("spotify:track:restored".into());
+        app.resume_position_ms = 19_566;
+        app.track_cache.insert(
+            "restored".into(),
+            Track {
+                id: Some("restored".into()),
+                uri: "spotify:track:restored".into(),
+                name: "Restored".into(),
+                duration_ms: 200_000,
+                ..Default::default()
+            },
+        );
+        assert!(!app.now_playing().is_some_and(|now| now.playing));
+
+        app.toggle_play();
+
+        let request = app
+            .queued_play
+            .as_ref()
+            .expect("the play waits for the engine");
+        assert_eq!(
+            request.offset_uri.as_deref(),
+            Some("spotify:track:restored")
+        );
+        assert_eq!(
+            app.queue_start_pending,
+            Some(Target::Remote(None)),
+            "the resumed request keeps its queue-start marker"
+        );
+        app.backend.shutdown();
+    }
+
+    /// With the local engine ready but not connected, a pause cancels the
+    /// cold-start request instead of resuming it again (#1324).
+    #[test]
+    fn a_pause_with_an_inactive_local_engine_cancels_the_queued_resume() {
+        let mut app = headless_app();
+        app.resume_context = Some("spotify:playlist:old".into());
+        app.resume_track = Some("spotify:track:restored".into());
+        app.resume_position_ms = 19_566;
+        app.track_cache.insert(
+            "restored".into(),
+            Track {
+                id: Some("restored".into()),
+                uri: "spotify:track:restored".into(),
+                name: "Restored".into(),
+                duration_ms: 200_000,
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.target(), Target::Local);
+        assert!(!app.local.is_active());
+
+        app.toggle_play();
+
+        assert!(app.queued_play.is_some(), "the play waits for the engine");
+        assert!(app.now_playing().is_some_and(|now| now.playing));
+
+        app.toggle_play();
+
+        assert!(app.queued_play.is_none(), "the pause cancels the wait");
+        assert!(app.queue_start_pending.is_none());
+        assert!(app.resume_load.is_none());
+        assert!(app.assumed_context.is_none());
+        assert!(app.intent_track.is_none());
+        app.local.connected = true;
+        app.handle_playback(LocalPlayback::Ready {
+            device_id: "local".into(),
+        });
+        assert!(
+            !app.backend
+                .take_player_commands()
+                .iter()
+                .any(|command| matches!(command, PlayerCommand::Load(_))),
+            "the engine connecting later must not start the cancelled play"
+        );
+        app.backend.shutdown();
+    }
+
+    /// The initial Play still resumes when the local engine is ready but not
+    /// connected, so the pause check above does not block it (#1324).
+    #[test]
+    fn an_initial_play_with_an_inactive_local_engine_still_resumes() {
+        let mut app = headless_app();
+        app.resume_context = Some("spotify:playlist:old".into());
+        app.resume_track = Some("spotify:track:restored".into());
+        app.resume_position_ms = 19_566;
+        app.track_cache.insert(
+            "restored".into(),
+            Track {
+                id: Some("restored".into()),
+                uri: "spotify:track:restored".into(),
+                name: "Restored".into(),
+                duration_ms: 200_000,
+                ..Default::default()
+            },
+        );
+        assert!(!app.now_playing().is_some_and(|now| now.playing));
+
+        app.toggle_play();
+
+        let request = app
+            .queued_play
+            .as_ref()
+            .expect("the play waits for the engine");
+        assert_eq!(
+            request.offset_uri.as_deref(),
+            Some("spotify:track:restored")
+        );
+        assert_eq!(app.queue_start_pending, Some(Target::Local));
+        app.backend.shutdown();
+    }
+
+    /// A pause during Soloist recovery cancels a queued play even while the
+    /// verification guard holds other playback commands (#1324).
+    #[test]
+    fn a_soloist_recovery_pause_cancels_a_queued_play() {
+        use crate::soloist::{Status, Update};
+        let (ctx, mut app) = listening_on_soloist("soloist-cancel-queued");
+        app.on_soloist(Update::Status(Status::Starting));
+        assert!(app.soloist_waiting());
+        app.track_cache.insert(
+            "held".into(),
+            Track {
+                id: Some("held".into()),
+                uri: "spotify:track:held".into(),
+                name: "Held".into(),
+                duration_ms: 200_000,
+                ..Default::default()
+            },
+        );
+        app.apply(
+            Action::PlayUris {
+                uris: vec!["spotify:track:held".into()],
+                index: 0,
+            },
+            &ctx,
+        );
+        assert!(app.queued_play.is_some());
+        assert!(app.now_playing().is_some_and(|now| now.playing));
+        app.soloist_resume = true;
+
+        app.apply(Action::TogglePlay, &ctx);
+
+        assert!(
+            app.queued_play.is_none(),
+            "the pause cancels the queued play"
+        );
+        assert!(!app.any_play_pending());
+        assert!(
+            !app.soloist_resume,
+            "the pause clears the recovery resume intent"
+        );
+
+        app.on_soloist(Update::Status(Status::Ready {
+            name: "owned".into(),
+            version: "test".into(),
+            expires: u64::MAX,
+        }));
+        app.bind_soloist_device();
+        assert!(
+            app.backend.take_transfer_requests().is_empty(),
+            "the later bind must not restart the cancelled playback"
+        );
+        assert!(app.backend.take_remote_play_requests().is_empty());
+        app.backend.shutdown();
+    }
+
+    /// Without a queued play, Soloist recovery still keeps Pause guarded so
+    /// nothing plays before verification finishes (#1324).
+    #[test]
+    fn a_soloist_recovery_pause_stays_guarded_without_a_queued_play() {
+        use crate::soloist::{Status, Update};
+        let (ctx, mut app) = listening_on_soloist("soloist-toggle-guarded");
+        app.on_soloist(Update::Status(Status::Starting));
+        app.resume_track = Some("spotify:track:restored".into());
+        assert!(app.soloist_waiting());
+
+        app.apply(Action::TogglePlay, &ctx);
+
+        assert!(
+            app.queued_play.is_none(),
+            "the guard still holds the command"
+        );
+        assert!(app.resume_load.is_none());
+        assert!(app.toasts.is_empty());
+        app.backend.shutdown();
+    }
+
+    /// While Soloist recovers and the remote song is paused, Play on the
+    /// transport cancels the queued album without playing the paused song
+    /// or leaving it for the later bind (#1324).
+    #[test]
+    fn a_soloist_recovery_play_cancels_a_queued_album_without_playing() {
+        use crate::soloist::{Status, Update};
+        let (ctx, mut app) = listening_on_soloist("soloist-queued-album-paused");
+        app.on_soloist(Update::Status(Status::Starting));
+        app.remote = Some(RemoteSnapshot {
+            state: PlaybackState {
+                device: Some(Device {
+                    id: Some("phone".into()),
+                    is_active: true,
+                    ..Default::default()
+                }),
+                is_playing: false,
+                item: Some(PlayableItem::Track(Track {
+                    id: Some("phone".into()),
+                    uri: "spotify:track:phone".into(),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+            received_at: Instant::now(),
+        });
+        app.apply(
+            Action::PlayContext {
+                uri: "spotify:album:uncached".into(),
+                offset_uri: None,
+                offset_index: None,
+            },
+            &ctx,
+        );
+        assert!(app.queued_play.is_some());
+        assert!(!app.now_playing().is_some_and(|now| now.playing));
+
+        app.apply(Action::TogglePlay, &ctx);
+
+        assert!(app.queued_play.is_none(), "the queued album is cancelled");
+        assert!(!app.any_play_pending());
+        assert!(app.backend.take_remote_play_requests().is_empty());
+        assert!(
+            app.optimistic_playing.is_none(),
+            "no play was sent to the paused remote song"
+        );
+
+        app.on_soloist(Update::Status(Status::Ready {
+            name: "owned".into(),
+            version: "test".into(),
+            expires: u64::MAX,
+        }));
+        app.bind_soloist_device();
+        assert!(app.backend.take_transfer_requests().is_empty());
+        assert!(app.backend.take_remote_play_requests().is_empty());
+        app.backend.shutdown();
+    }
+
+    /// While Soloist recovers and the remote song is playing, Pause still
+    /// reaches the remote player after cancelling the queued album (#1324).
+    #[test]
+    fn a_soloist_recovery_pause_still_pauses_a_playing_remote_song() {
+        use crate::soloist::{Status, Update};
+        let (ctx, mut app) = listening_on_soloist("soloist-queued-album-playing");
+        app.on_soloist(Update::Status(Status::Starting));
+        app.remote = Some(RemoteSnapshot {
+            state: PlaybackState {
+                device: Some(Device {
+                    id: Some("phone".into()),
+                    is_active: true,
+                    ..Default::default()
+                }),
+                is_playing: true,
+                item: Some(PlayableItem::Track(Track {
+                    id: Some("phone".into()),
+                    uri: "spotify:track:phone".into(),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+            received_at: Instant::now(),
+        });
+        app.apply(
+            Action::PlayContext {
+                uri: "spotify:album:uncached".into(),
+                offset_uri: None,
+                offset_index: None,
+            },
+            &ctx,
+        );
+        assert!(app.queued_play.is_some());
+        assert!(app.now_playing().is_some_and(|now| now.playing));
+
+        app.apply(Action::TogglePlay, &ctx);
+
+        assert!(app.queued_play.is_none(), "the queued album is cancelled");
+        assert!(app.any_play_pending(), "the remote pause stays pending");
+        assert!(app.backend.take_remote_play_requests().is_empty());
+        assert!(
+            app.optimistic_playing.is_some_and(|(playing, _)| !playing),
+            "the remote Pause path ran"
+        );
+        app.backend.shutdown();
     }
 
     /// Play on an in-progress episode continues from the place the row or
@@ -23901,6 +27090,164 @@ mod tests {
             0,
             "the playing episode is not sent back to an older saved place"
         );
+    }
+
+    /// An episode only the podcast's subscribers can play (#1361) is asked
+    /// about once, is not a playable row once Spotify answers, and pressing
+    /// play explains why instead of asking the engine for an audio key
+    /// Spotify will refuse.
+    #[test]
+    fn subscriber_only_episodes_are_asked_about_once_and_do_not_start() {
+        use crate::api::models::{Episode, Page as ApiPage};
+        let ctx = egui::Context::default();
+        let mut app = headless_app();
+        let episode = |id: &str| Episode {
+            id: id.into(),
+            uri: format!("spotify:episode:{id}"),
+            ..Episode::default()
+        };
+        app.show_pages.insert("show".into(), Default::default());
+        let answer = |app: &mut App| {
+            app.handle_api(ApiResponse::ShowEpisodes {
+                id: "show".into(),
+                offset: 0,
+                result: Ok(ApiPage {
+                    items: vec![episode("locked"), episode("free")],
+                    total: 2,
+                    limit: 50,
+                    offset: 0,
+                    next: None,
+                }),
+            });
+        };
+        answer(&mut app);
+        assert_eq!(
+            app.backend.take_episode_access_requests(),
+            vec![vec![
+                "spotify:episode:locked".to_string(),
+                "spotify:episode:free".to_string()
+            ]]
+        );
+        answer(&mut app);
+        assert!(
+            app.backend.take_episode_access_requests().is_empty(),
+            "each episode is asked about once a session"
+        );
+        // A podcast's first episodes usually arrive inside the podcast
+        // itself, and then the list is not asked for again.
+        app.handle_api(ApiResponse::Show {
+            id: "show".into(),
+            result: Ok(Show {
+                id: "show".into(),
+                episodes: Some(ApiPage {
+                    items: vec![episode("embedded"), episode("free")],
+                    total: 2,
+                    limit: 50,
+                    offset: 0,
+                    next: None,
+                }),
+                ..Show::default()
+            }),
+        });
+        assert_eq!(
+            app.backend.take_episode_access_requests(),
+            vec![vec!["spotify:episode:embedded".to_string()]]
+        );
+
+        let locked = PlayableItem::Episode(episode("locked"));
+        let free = PlayableItem::Episode(episode("free"));
+        assert!(app.row_playable(&locked), "playable until Spotify answers");
+        app.subscriber_only_episodes
+            .insert("spotify:episode:locked".into());
+        assert!(!app.row_playable(&locked));
+        assert!(app.row_playable(&free));
+        // Add to queue and Play next are not offered, and a queue request
+        // never reaches the player.
+        assert!(!app.can_queue("spotify:episode:locked"));
+        assert!(app.can_queue("spotify:episode:free"));
+        app.backend.take_player_commands();
+        app.queue_one("spotify:episode:locked".into(), "Locked".into(), true);
+        assert!(app.backend.take_player_commands().is_empty());
+
+        app.queued_play = None;
+        app.apply(
+            Action::PlayEpisode {
+                uri: "spotify:episode:locked".into(),
+                resume_ms: None,
+            },
+            &ctx,
+        );
+        assert!(app.queued_play.is_none(), "nothing is sent to the engine");
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.message.contains("subscribers")),
+            "the toast says why"
+        );
+        app.apply(
+            Action::PlayEpisode {
+                uri: "spotify:episode:free".into(),
+                resume_ms: None,
+            },
+            &ctx,
+        );
+        assert!(app.queued_play.is_some(), "other episodes still play");
+
+        // A play held while the player connected is dropped if Spotify
+        // locks its episode meanwhile.
+        app.queued_play = Some(PlayRequest::tracks(vec!["spotify:episode:late".into()]));
+        app.queue_start_pending = Some(app.target());
+        app.subscriber_only_episodes
+            .insert("spotify:episode:late".into());
+        app.toasts.clear();
+        app.replay_queued_play();
+        assert!(app.queued_play.is_none());
+        assert!(
+            app.queue_start_pending.is_none(),
+            "the next song change still consumes the manual queue"
+        );
+        assert!(app.backend.take_player_commands().is_empty());
+        assert_eq!(app.toasts.len(), 1, "the toast says why");
+
+        // A skip made while the play was held keeps its own marker.
+        app.start_play(
+            PlayRequest::tracks(vec!["spotify:episode:held".into()]),
+            false,
+        );
+        assert!(app.queued_play.is_some(), "the play waits for the engine");
+        app.subscriber_only_episodes
+            .insert("spotify:episode:held".into());
+        app.mark_queue_start(app.target());
+        app.replay_queued_play();
+        assert!(app.queued_play.is_none());
+        assert!(
+            app.queue_start_pending.is_some(),
+            "the later skip's marker stays"
+        );
+
+        // Choosing a locked episode is not a song change: Repeat One stays.
+        for action in [
+            Action::PlayEpisode {
+                uri: "spotify:episode:held".into(),
+                resume_ms: None,
+            },
+            Action::PlayFromRow {
+                context: RowContext::Queue,
+                uri: "spotify:episode:held".into(),
+                index: 0,
+            },
+        ] {
+            assert!(!app.changes_song_by_hand(&action));
+        }
+        assert!(app.changes_song_by_hand(&Action::PlayEpisode {
+            uri: "spotify:episode:free".into(),
+            resume_ms: None,
+        }));
+        // Jumping to a locked queue row leaves the queue alone.
+        app.toasts.clear();
+        app.play_queue_item(0, "spotify:episode:late".into());
+        assert!(app.backend.take_player_commands().is_empty());
+        assert_eq!(app.toasts.len(), 1);
     }
 
     /// A started episode resumes where Spotify left it; a finished or
@@ -28816,6 +32163,40 @@ mod tests {
         app.backend.shutdown();
     }
 
+    /// The log says why Soloist stays unverified, once per reason.
+    #[test]
+    fn an_unverified_soloist_is_explained_in_the_log() {
+        use crate::soloist::{Status, Update};
+        let (_ctx, mut app) = listening_on_soloist("soloist-unverified");
+        app.on_soloist(Update::Status(Status::Starting));
+        app.on_soloist(Update::Status(Status::Ready {
+            name: "owned".into(),
+            version: "test".into(),
+            expires: 0,
+        }));
+        app.devices.clear();
+        assert!(app.soloist_device_awaited());
+        app.handle_api(ApiResponse::Devices(Ok(Vec::new())));
+        assert_eq!(app.soloist_unverified, None, "still just starting");
+
+        app.soloist_status_at = Instant::now() - Duration::from_secs(10);
+        app.handle_api(ApiResponse::Devices(Ok(Vec::new())));
+        let missing = app.soloist_unverified.clone().expect("a reason");
+        assert!(missing.contains("0 devices"), "{missing}");
+        app.handle_api(ApiResponse::Devices(Err(crate::api::ApiError::RateLimited)));
+        let refused = app.soloist_unverified.clone().expect("a reason");
+        assert!(refused.contains("RateLimited"), "{refused}");
+
+        app.handle_api(ApiResponse::Devices(Ok(vec![Device {
+            id: Some("own".into()),
+            name: "owned".into(),
+            ..Default::default()
+        }])));
+        assert!(!app.soloist_device_awaited());
+        assert_eq!(app.soloist_unverified, None);
+        app.backend.shutdown();
+    }
+
     #[test]
     fn a_stopped_soloist_restarts_by_itself_a_few_times_then_asks() {
         use crate::soloist::{Failure, Status, Update};
@@ -29515,6 +32896,129 @@ mod tests {
             result: Ok(liked_page(50, TOTAL)),
         });
         assert!(app.liked_play_wait.is_none());
+        assert!(app.backend.take_remote_play_requests().is_empty());
+        app.backend.shutdown();
+    }
+
+    fn liked_answer(app: &mut App, offset: u32, total: u32) {
+        app.handle_api(ApiResponse::SavedTracks {
+            offset,
+            generation: app.liked_songs.generation,
+            account_id: Some("listener".into()),
+            result: Ok(liked_page(offset, total)),
+        });
+    }
+
+    /// The songs cached earlier play at once, also while the cache is being
+    /// refreshed: a library of thousands takes minutes to read again.
+    #[test]
+    fn soloist_plays_cached_liked_songs_without_waiting_for_the_rest() {
+        const TOTAL: u32 = 13_988;
+        let (ctx, mut app) = listening_on_soloist("soloist-liked-partial");
+        app.network_reachable = true;
+        let cache = stale_partial_liked_cache(5050, TOTAL);
+        app.apply(
+            Action::PlayContext {
+                uri: crate::link::liked_songs_uri("listener"),
+                offset_uri: Some("spotify:track:3".into()),
+                offset_index: None,
+            },
+            &ctx,
+        );
+        app.receive_liked_cache("listener", app.liked_songs.generation, Some(cache));
+        assert!(app.liked_play_wait.is_none());
+        assert!(app.liked_songs.refreshing());
+        let sent = app.backend.take_remote_play_requests();
+        assert_eq!(sent.len(), 1);
+        let play = sent_play(&sent[0]);
+        assert_eq!(play.uris.len(), MAX_LIKED_URIS);
+        assert_eq!(play.offset_uri.as_deref(), Some("spotify:track:3"));
+        app.backend.shutdown();
+    }
+
+    /// A song far down the page plays with the songs around it, though the
+    /// rows from the top do not reach it.
+    #[test]
+    fn soloist_plays_a_liked_song_scrolled_to_with_its_neighbours() {
+        const TOTAL: u32 = 13_988;
+        let (ctx, mut app) = listening_on_soloist("soloist-liked-window");
+        app.network_reachable = true;
+        app.liked_songs.cache_checked = true;
+        app.refresh_liked_songs();
+        liked_answer(&mut app, 0, TOTAL);
+        let page = app.liked_songs.request_window(9_020).expect("a page");
+        liked_answer(&mut app, page, TOTAL);
+        app.apply(
+            Action::PlayContext {
+                uri: crate::link::liked_songs_uri("listener"),
+                offset_uri: Some("spotify:track:9020".into()),
+                offset_index: None,
+            },
+            &ctx,
+        );
+        let sent = app.backend.take_remote_play_requests();
+        assert_eq!(sent.len(), 1);
+        let play = sent_play(&sent[0]);
+        assert_eq!(play.offset_uri.as_deref(), Some("spotify:track:9020"));
+        assert_eq!(play.uris.len(), 50);
+        assert!(play.uris.contains(&"spotify:track:9021".to_string()));
+        app.backend.shutdown();
+    }
+
+    /// The first page failing ends the wait and says why, rather than
+    /// leaving the play pending.
+    #[test]
+    fn a_waiting_liked_songs_play_ends_when_the_first_page_fails() {
+        let (ctx, mut app) = listening_on_soloist("soloist-liked-page-error");
+        app.network_reachable = true;
+        let liked = crate::link::liked_songs_uri("listener");
+        app.apply(Action::ShufflePlay(liked), &ctx);
+        app.receive_liked_cache("listener", app.liked_songs.generation, None);
+        app.handle_api(ApiResponse::SavedTracks {
+            offset: 0,
+            generation: app.liked_songs.generation,
+            account_id: Some("listener".into()),
+            result: Err(crate::api::ApiError::Network("offline".into())),
+        });
+        assert!(app.liked_play_wait.is_none());
+        assert!(!app.any_play_pending());
+        assert!(app.backend.take_remote_play_requests().is_empty());
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.message.contains("Network connection error"))
+        );
+        app.backend.shutdown();
+    }
+
+    /// Liked Songs played in order with no song chosen starts with the first
+    /// page. The pages after it load behind the song, up to a full list.
+    #[test]
+    fn soloist_liked_songs_in_order_start_with_the_first_page() {
+        const TOTAL: u32 = 4_841;
+        let (ctx, mut app) = listening_on_soloist("soloist-liked-from-top");
+        app.network_reachable = true;
+        app.apply(
+            Action::PlayContext {
+                uri: crate::link::liked_songs_uri("listener"),
+                offset_uri: None,
+                offset_index: None,
+            },
+            &ctx,
+        );
+        app.receive_liked_cache("listener", app.liked_songs.generation, None);
+        assert!(app.liked_play_wait.is_some());
+        liked_answer(&mut app, 0, TOTAL);
+        assert!(app.liked_play_wait.is_none());
+        let sent = app.backend.take_remote_play_requests();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent_play(&sent[0]).uris.len(), 50);
+        let mut offset = 50;
+        while app.library.liked.loading {
+            liked_answer(&mut app, offset, TOTAL);
+            offset += 50;
+        }
+        assert_eq!(app.library.liked.items.len(), MAX_LIKED_URIS);
         assert!(app.backend.take_remote_play_requests().is_empty());
         app.backend.shutdown();
     }
@@ -30355,14 +33859,15 @@ mod tests {
         app.backend.shutdown();
     }
 
-    /// The Listening activity button sits in the player bar beside Lyrics,
-    /// and gives way in a narrow window before it crowds Repeat.
+    /// The mini player and full screen buttons end the player bar, and give
+    /// way in that order in a narrow window before the bar crowds Repeat.
+    /// Listening activity sits in the top bar, however narrow the window.
     #[cfg(feature = "demo")]
     #[test]
-    fn the_listening_activity_button_never_crowds_the_transport() {
+    fn the_window_buttons_never_crowd_the_transport() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut app = test_app("friends-button-room");
+        let mut app = test_app("window-buttons-room");
         app.attach(&ctx);
         crate::demo::populate(&mut app);
         let mut shown_at = None;
@@ -30395,7 +33900,7 @@ mod tests {
             let repeat = button("Repeat").expect("Repeat");
             let lyrics = button("Lyrics").expect("Lyrics");
             // The full screen button is the last on the right, keeps clear
-            // of Repeat, and outlasts Listening activity as it narrows.
+            // of Repeat, and outlasts the mini player's as it narrows.
             if let Some(full) = button("Full screen lyrics") {
                 button_at.get_or_insert(width);
                 assert!(full.x1 <= f64::from(width), "inside the bar at {width}");
@@ -30404,14 +33909,17 @@ mod tests {
             } else {
                 assert!(button_at.is_none(), "it stays once shown, gone at {width}");
             }
-            if let Some(friends) = button("Listening activity") {
+            if let Some(mini) = button("Mini player") {
                 shown_at.get_or_insert(width);
-                assert!(friends.y0 > 700.0, "in the player bar at {width}");
-                assert!(friends.x1 <= lyrics.x0, "before Lyrics at {width}");
-                assert!(friends.x0 - repeat.x1 >= 10.0, "clear of Repeat at {width}");
+                assert!(mini.y0 > 700.0, "in the player bar at {width}");
+                assert!(lyrics.x1 < mini.x0, "right of the rest at {width}");
+                let full = button("Full screen lyrics").expect("full screen outlasts it");
+                assert!(mini.x1 <= full.x0, "before full screen at {width}");
             } else {
                 assert!(shown_at.is_none(), "it stays once shown, gone at {width}");
             }
+            let friends = button("Listening activity").expect("Listening activity");
+            assert!(friends.y1 < 100.0, "in the top bar at {width}");
         }
         assert!(button_at.is_some_and(|width| width > 760.0 && width <= 840.0));
         assert!(shown_at.is_some_and(|width| Some(width) > button_at && width <= 920.0));
@@ -32337,6 +35845,7 @@ mod tests {
             app.handle_api(ApiResponse::SavedChanged {
                 uris: vec![uri.to_string()],
                 saved,
+                done: 1,
                 result: Ok(()),
             });
         };
@@ -34439,6 +37948,7 @@ mod tests {
                     .map(|i| crate::lyrics::Line {
                         at_ms: None,
                         text: format!("Untimed lyric line {i}"),
+                        words: Vec::new(),
                     })
                     .collect(),
                 synced: false,
@@ -34585,6 +38095,7 @@ mod tests {
                         .map(|i| crate::lyrics::Line {
                             at_ms: Some(i * 2500),
                             text: format!("Timed lyric line {i}"),
+                            words: Vec::new(),
                         })
                         .collect(),
                     synced: true,
@@ -34634,6 +38145,131 @@ mod tests {
                 );
                 app.backend.shutdown();
             }
+        }
+    }
+
+    /// Lyrics that time their words draw at the filling rate only while a
+    /// word fills in front of the reader: not while paused, minimised,
+    /// closed, scrolled away, before a line's first word or after its last.
+    #[test]
+    fn word_timed_lyrics_repaint_fast_only_while_a_word_fills() {
+        let filling = Duration::from_millis(33);
+        let mut lines = crate::lyrics::parse_lrc(
+            "[00:05]Before\n[00:10]<00:11>one <00:12>two <00:13>\n[00:20]Whole line",
+        );
+        lines.extend((0..80).map(|i| crate::lyrics::Line {
+            at_ms: Some(60_000 + i * 1000),
+            text: format!("Later line {i}"),
+            words: Vec::new(),
+        }));
+        for fullscreen in [false, true] {
+            let mut app = headless_app();
+            app.motion.pin(false);
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            app.auth = AuthStatus::Connected {
+                username: "alice".into(),
+            };
+            app.soloist_onboarding = crate::settings::SoloistOnboarding::Complete;
+            app.settings.sidebar_visible = false;
+            app.settings.player_bar_vis = crate::settings::PlayerBarVis::Off;
+            app.history = vec![Page::Search];
+            app.history_index = 0;
+            app.user = Some(User {
+                id: "alice".into(),
+                ..Default::default()
+            });
+            app.local.track = Some(crate::player::LocalTrack {
+                uri: "spotify:track:words".into(),
+                title: "Timed".into(),
+                duration_ms: 200_000,
+                ..Default::default()
+            });
+            app.lyrics_uri = Some("spotify:track:words".into());
+            app.lyrics = Loadable::Loaded(Some(crate::lyrics::Lyrics {
+                lines: lines.clone(),
+                synced: true,
+                instrumental: false,
+            }));
+
+            let mut time = 0.0;
+            // The clock stands where it is put, so each case can settle.
+            let mut settled = |app: &mut App, playback, position_ms, minimized| {
+                app.local.playback = playback;
+                app.local.position_ms = position_ms;
+                let mut delay = Duration::ZERO;
+                for _ in 0..10 {
+                    time += 0.2;
+                    let mut input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1280.0, 800.0),
+                        )),
+                        time: Some(time),
+                        ..Default::default()
+                    };
+                    let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+                    viewport.fullscreen = Some(fullscreen);
+                    viewport.minimized = Some(minimized);
+                    let mut output = ctx.run_ui(input, |ui| {
+                        app.background_frame(ui.ctx());
+                        app.frame_ui(ui);
+                    });
+                    output.textures_delta.clear();
+                    delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                }
+                delay
+            };
+
+            let show = |app: &mut App, shown: bool| {
+                app.show_lyrics_panel = shown && !fullscreen;
+                app.lyrics_fullscreen = (shown && fullscreen).then_some(false);
+                app.lyrics_following = true;
+                app.lyrics_line_shown = None;
+            };
+            show(&mut app, true);
+            let fast = settled(&mut app, Playback::Playing, 11_500, false);
+            assert_eq!(fast, filling, "a word is filling (fullscreen={fullscreen})");
+            for (what, playback, position_ms, minimized) in [
+                ("paused", Playback::Paused, 11_500, false),
+                ("minimised", Playback::Playing, 11_500, true),
+                ("before the first word", Playback::Playing, 10_200, false),
+                ("once the line is sung", Playback::Playing, 13_500, false),
+                ("a line without words", Playback::Playing, 21_000, false),
+            ] {
+                let delay = settled(&mut app, playback, position_ms, minimized);
+                assert!(
+                    delay > filling * 3,
+                    "{what} (fullscreen={fullscreen}): {delay:?}"
+                );
+            }
+
+            // Reading on at the end of the song, the sung line out of view.
+            settled(&mut app, Playback::Playing, 130_000, false);
+            app.lyrics_following = false;
+            let delay = settled(&mut app, Playback::Playing, 11_500, false);
+            assert!(
+                delay > filling * 3,
+                "scrolled away (fullscreen={fullscreen}): {delay:?}"
+            );
+
+            // With less motion asked for, a word lights up whole instead.
+            show(&mut app, true);
+            app.motion.pin(true);
+            let delay = settled(&mut app, Playback::Playing, 11_500, false);
+            assert!(
+                delay > filling * 3,
+                "less motion (fullscreen={fullscreen}): {delay:?}"
+            );
+            app.motion.pin(false);
+
+            show(&mut app, false);
+            let delay = settled(&mut app, Playback::Playing, 11_500, false);
+            assert!(
+                delay > filling * 3,
+                "closed (fullscreen={fullscreen}): {delay:?}"
+            );
+            app.backend.shutdown();
         }
     }
 
@@ -34750,6 +38386,477 @@ mod tests {
             .insert(id.to_string(), PlaylistPage::default());
         app.open(Page::Playlist(id.to_string()));
         std::thread::sleep(Duration::from_millis(1));
+    }
+
+    fn empty_complete_playlist() -> PlaylistPage {
+        PlaylistPage {
+            items: PagedList {
+                total: Some(0),
+                next_offset: None,
+                loaded_once: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn adding_an_upcoming_album_keeps_unplayable_tracks_in_order() {
+        let mut app = test_app("album-playlist-add-upcoming");
+        app.playlist_pages
+            .insert("target".into(), empty_complete_playlist());
+        let track = |id: &str| Track {
+            uri: format!("spotify:track:{id}"),
+            is_playable: Some(false),
+            ..Default::default()
+        };
+        app.album_pages.insert(
+            "upcoming".into(),
+            AlbumPage {
+                prerelease: Some(crate::prerelease::Prerelease {
+                    album: Album {
+                        uri: "spotify:album:upcoming".into(),
+                        ..Default::default()
+                    },
+                    tracks: vec![Some(track("first")), Some(track("second"))],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+
+        app.apply(
+            Action::AddAlbumToTarget {
+                album: DragAlbum {
+                    uri: "spotify:album:upcoming".into(),
+                    title: "Upcoming".into(),
+                    image: Some("https://i.scdn.co/image/upcoming".into()),
+                },
+                target: AlbumAddTarget::Playlist {
+                    id: "target".into(),
+                    name: "Target".into(),
+                    position: None,
+                },
+            },
+            &egui::Context::default(),
+        );
+
+        let added: Vec<_> = app.playlist_pages["target"]
+            .items
+            .items
+            .iter()
+            .filter_map(PlaylistItem::playable)
+            .map(PlayableItem::uri)
+            .collect();
+        assert_eq!(added, ["spotify:track:first", "spotify:track:second"]);
+        assert!(matches!(
+            app.backend.take_playlist_add_requests().as_slice(),
+            [ApiRequest::AddToPlaylist { uris, .. }]
+                if uris == &["spotify:track:first", "spotify:track:second"]
+        ));
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn dropping_an_artist_countdown_adds_its_upcoming_tracks_without_navigation() {
+        let mut app = test_app("album-playlist-add-countdown");
+        app.user = Some(crate::api::models::User::default());
+        app.playlist_pages
+            .insert("target".into(), empty_complete_playlist());
+        let page = app.page().clone();
+        app.apply(
+            Action::AddAlbumToTarget {
+                album: DragAlbum {
+                    uri: "spotify:prerelease:1234567890123456789012".into(),
+                    title: "Upcoming".into(),
+                    image: Some("https://i.scdn.co/image/upcoming".into()),
+                },
+                target: AlbumAddTarget::Playlist {
+                    id: "target".into(),
+                    name: "Target".into(),
+                    position: None,
+                },
+            },
+            &egui::Context::default(),
+        );
+        assert_eq!(app.pending_prerelease_adds.len(), 1);
+        let (request, uri) = app
+            .pending_prerelease_adds
+            .iter()
+            .map(|(request, pending)| (*request, pending.uri.clone()))
+            .next()
+            .expect("the countdown release should be resolved");
+        assert_eq!(uri, "spotify:prerelease:1234567890123456789012");
+        app.receive_prerelease(
+            &uri,
+            request,
+            Ok(crate::prerelease::Prerelease {
+                album: Album {
+                    uri: "spotify:album:upcoming".into(),
+                    ..Default::default()
+                },
+                tracks: vec![
+                    Some(Track {
+                        uri: "spotify:track:first".into(),
+                        is_playable: Some(false),
+                        ..Default::default()
+                    }),
+                    Some(Track {
+                        uri: "spotify:track:second".into(),
+                        is_playable: Some(false),
+                        ..Default::default()
+                    }),
+                ],
+                ..Default::default()
+            }),
+        );
+        assert_eq!(app.page(), &page);
+        assert_eq!(
+            app.playlist_pages["target"]
+                .items
+                .items
+                .iter()
+                .filter_map(PlaylistItem::playable)
+                .map(PlayableItem::uri)
+                .collect::<Vec<_>>(),
+            ["spotify:track:first", "spotify:track:second"]
+        );
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn adding_an_upcoming_album_with_unknown_rows_does_not_add_a_partial_album() {
+        let mut app = test_app("album-playlist-add-incomplete");
+        app.playlist_pages
+            .insert("target".into(), empty_complete_playlist());
+        app.album_pages.insert(
+            "upcoming".into(),
+            AlbumPage {
+                prerelease: Some(crate::prerelease::Prerelease {
+                    album: Album {
+                        uri: "spotify:album:upcoming".into(),
+                        ..Default::default()
+                    },
+                    tracks: vec![
+                        Some(Track {
+                            uri: "spotify:track:first".into(),
+                            ..Default::default()
+                        }),
+                        None,
+                        Some(Track {
+                            uri: "spotify:track:last".into(),
+                            ..Default::default()
+                        }),
+                    ],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+
+        app.apply(
+            Action::AddAlbumToTarget {
+                album: DragAlbum {
+                    uri: "spotify:album:upcoming".into(),
+                    title: "Upcoming".into(),
+                    image: Some("https://i.scdn.co/image/upcoming".into()),
+                },
+                target: AlbumAddTarget::Playlist {
+                    id: "target".into(),
+                    name: "Target".into(),
+                    position: None,
+                },
+            },
+            &egui::Context::default(),
+        );
+
+        assert!(app.playlist_pages["target"].items.items.is_empty());
+        assert!(app.backend.take_playlist_add_requests().is_empty());
+        assert_eq!(
+            app.toasts.last().map(|toast| toast.message.as_str()),
+            Some("Couldn't load the album's songs in order. Try again")
+        );
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn adding_an_album_fetches_every_page_before_inserting_in_order() {
+        let mut app = test_app("album-playlist-add-pages");
+        app.playlist_pages.insert(
+            "target".into(),
+            PlaylistPage {
+                items: PagedList {
+                    items: vec![cached_playlist_row("spotify:track:existing")],
+                    total: Some(1),
+                    next_offset: None,
+                    loaded_once: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        app.apply(
+            Action::AddAlbumToTarget {
+                album: DragAlbum {
+                    uri: "spotify:album:album".into(),
+                    title: "Album title".into(),
+                    image: Some("https://i.scdn.co/image/album-cover".into()),
+                },
+                target: AlbumAddTarget::Playlist {
+                    id: "target".into(),
+                    name: "Target".into(),
+                    position: Some(1),
+                },
+            },
+            &egui::Context::default(),
+        );
+        let requests = app.backend.take_queue_requests();
+        let [
+            ApiRequest::AlbumPlaylistTracks {
+                offset: 0, request, ..
+            },
+        ] = requests.as_slice()
+        else {
+            panic!("the first album page should be requested");
+        };
+        let request = *request;
+
+        app.handle_api(ApiResponse::AlbumPlaylistTracks {
+            request,
+            offset: 0,
+            result: Ok(crate::api::models::Page {
+                items: vec![
+                    Track {
+                        uri: "spotify:track:first".into(),
+                        ..Default::default()
+                    },
+                    Track {
+                        uri: "spotify:track:second".into(),
+                        ..Default::default()
+                    },
+                ],
+                offset: 0,
+                limit: 2,
+                total: 3,
+                next: Some("next".into()),
+            }),
+        });
+        assert!(matches!(
+            app.backend.take_queue_requests().as_slice(),
+            [ApiRequest::AlbumPlaylistTracks { offset: 2, .. }]
+        ));
+        assert_eq!(
+            app.playlist_pages["target"]
+                .items
+                .items
+                .iter()
+                .filter_map(PlaylistItem::playable)
+                .map(PlayableItem::uri)
+                .collect::<Vec<_>>(),
+            ["spotify:track:existing"]
+        );
+
+        app.handle_api(ApiResponse::AlbumPlaylistTracks {
+            request,
+            offset: 2,
+            result: Ok(crate::api::models::Page {
+                items: vec![Track {
+                    uri: "spotify:track:third".into(),
+                    ..Default::default()
+                }],
+                offset: 2,
+                limit: 2,
+                total: 3,
+                next: None,
+            }),
+        });
+
+        assert_eq!(
+            app.playlist_pages["target"]
+                .items
+                .items
+                .iter()
+                .filter_map(PlaylistItem::playable)
+                .map(PlayableItem::uri)
+                .collect::<Vec<_>>(),
+            [
+                "spotify:track:existing",
+                "spotify:track:first",
+                "spotify:track:second",
+                "spotify:track:third",
+            ]
+        );
+        let added_track = app.playlist_pages["target"]
+            .items
+            .items
+            .iter()
+            .filter_map(PlaylistItem::playable)
+            .find_map(|item| match item {
+                PlayableItem::Track(track) if track.uri == "spotify:track:first" => Some(track),
+                _ => None,
+            })
+            .expect("the added row should retain album metadata");
+        let album = added_track
+            .album
+            .as_ref()
+            .expect("album should be attached");
+        assert_eq!(album.name, "Album title");
+        assert_eq!(album.images[0].url, "https://i.scdn.co/image/album-cover");
+        assert!(matches!(
+            app.backend.take_playlist_add_requests().as_slice(),
+            [ApiRequest::AddToPlaylist {
+                position: Some(1),
+                uris,
+                ..
+            }] if uris == &[
+                "spotify:track:first",
+                "spotify:track:second",
+                "spotify:track:third",
+            ]
+        ));
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn dropping_an_album_on_liked_songs_saves_its_tracks() {
+        let mut app = test_app("album-to-liked-songs");
+        app.user = Some(crate::api::models::User {
+            id: "alice".into(),
+            ..Default::default()
+        });
+        app.apply(
+            Action::AddAlbumToTarget {
+                album: DragAlbum {
+                    uri: "spotify:album:album".into(),
+                    title: "Album title".into(),
+                    image: Some("https://i.scdn.co/image/album-cover".into()),
+                },
+                target: AlbumAddTarget::LikedSongs,
+            },
+            &egui::Context::default(),
+        );
+        let requests = app.backend.take_queue_requests();
+        let [ApiRequest::AlbumPlaylistTracks { request, .. }] = requests.as_slice() else {
+            panic!("the album tracks should be requested");
+        };
+        let request = *request;
+        app.handle_api(ApiResponse::AlbumPlaylistTracks {
+            request,
+            offset: 0,
+            result: Ok(crate::api::models::Page {
+                items: vec![
+                    Track {
+                        uri: "spotify:track:first".into(),
+                        is_playable: Some(false),
+                        ..Default::default()
+                    },
+                    Track {
+                        uri: "spotify:track:second".into(),
+                        is_playable: Some(false),
+                        ..Default::default()
+                    },
+                ],
+                offset: 0,
+                limit: 50,
+                total: 2,
+                next: None,
+            }),
+        });
+        assert!(matches!(
+            app.actions.as_slice(),
+            [Action::SetSavedMany { uris, saved: true }]
+                if uris == &["spotify:track:first", "spotify:track:second"]
+        ));
+        let action = app.actions.pop().expect("saving the album was queued");
+        app.apply(action, &egui::Context::default());
+        assert_eq!(
+            app.library
+                .liked
+                .items
+                .iter()
+                .map(|item| item.track.uri.as_str())
+                .collect::<Vec<_>>(),
+            ["spotify:track:second", "spotify:track:first"],
+            "the album's last song is the newest save"
+        );
+        assert_eq!(
+            app.library.liked.items[0]
+                .track
+                .album
+                .as_ref()
+                .map(|album| album.name.as_str()),
+            Some("Album title")
+        );
+        app.backend.shutdown();
+    }
+
+    /// Songs liked together are saved in the order they were picked, so the
+    /// last one is the newest and shows on top.
+    #[test]
+    fn songs_liked_together_show_the_last_one_first() {
+        let mut app = test_app("like-several");
+        for id in ["first", "second", "third"] {
+            store_track(&mut app, id);
+        }
+        app.apply(
+            Action::SetSavedMany {
+                uris: ["first", "second", "third"]
+                    .map(|id| format!("spotify:track:{id}"))
+                    .to_vec(),
+                saved: true,
+            },
+            &egui::Context::default(),
+        );
+        assert_eq!(
+            app.library
+                .liked
+                .items
+                .iter()
+                .map(|item| item.track.uri.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "spotify:track:third",
+                "spotify:track:second",
+                "spotify:track:first"
+            ]
+        );
+        app.backend.shutdown();
+    }
+
+    /// A large album is saved in batches. When a later one fails, the songs
+    /// Spotify took stay liked, the rest do not, and the failure is shown.
+    #[test]
+    fn a_save_that_fails_part_way_keeps_the_songs_spotify_took() {
+        let mut app = test_app("like-part-way");
+        for id in ["first", "second", "third"] {
+            store_track(&mut app, id);
+        }
+        let uris: Vec<String> = ["first", "second", "third"]
+            .map(|id| format!("spotify:track:{id}"))
+            .to_vec();
+        app.apply(
+            Action::SetSavedMany {
+                uris: uris.clone(),
+                saved: true,
+            },
+            &egui::Context::default(),
+        );
+        app.handle_api(ApiResponse::SavedChanged {
+            uris: uris.clone(),
+            saved: true,
+            done: 2,
+            result: Err(crate::api::ApiError::Network("late".into())),
+        });
+        assert_eq!(
+            uris.iter().map(|uri| app.is_saved(uri)).collect::<Vec<_>>(),
+            [Some(true), Some(true), Some(false)]
+        );
+        assert!(
+            app.toasts
+                .last()
+                .is_some_and(|toast| { toast.message.starts_with("Couldn't update your library") })
+        );
+        app.backend.shutdown();
     }
 
     fn store_track(app: &mut App, id: &str) {
@@ -35958,6 +40065,99 @@ mod tests {
             app.play_count_reads.get(artist),
             Some(PlayCountRead::Failed(_))
         ));
+    }
+
+    /// The Web API's album answer never says a song cannot play, so the
+    /// album's play-count read greys it out, whichever arrives first, and
+    /// its count stays.
+    #[test]
+    fn album_songs_spotify_cannot_play_are_greyed_out() {
+        let songs = || crate::api::models::Page {
+            items: ["spotify:track:a", "spotify:track:b"]
+                .map(|uri| Track {
+                    uri: uri.into(),
+                    ..Default::default()
+                })
+                .to_vec(),
+            total: 2,
+            offset: 0,
+            limit: 50,
+            next: None,
+        };
+        let data = || crate::session_reads::PageMetadata {
+            play_counts: HashMap::from([
+                ("spotify:track:a".to_string(), 0),
+                ("spotify:track:b".to_string(), 9),
+            ]),
+            unplayable: HashSet::from(["spotify:track:a".to_string()]),
+            ..Default::default()
+        };
+        let receive_songs = |app: &mut App| {
+            app.album_pages.entry("one".into()).or_default();
+            app.handle_api(ApiResponse::AlbumTracks {
+                id: "one".into(),
+                offset: 0,
+                generation: 0,
+                result: Ok(songs()),
+            });
+        };
+        let playable = |app: &App| {
+            app.album_pages["one"]
+                .tracks
+                .items
+                .iter()
+                .map(|track| track.is_playable)
+                .collect::<Vec<_>>()
+        };
+
+        let mut app = headless_app();
+        receive_songs(&mut app);
+        let revision = app.album_pages["one"].tracks.revision;
+        app.receive_play_counts("spotify:album:one".into(), 0, Ok(data()));
+        assert_eq!(playable(&app), [Some(false), None]);
+        assert_ne!(app.album_pages["one"].tracks.revision, revision);
+        assert_eq!(app.play_counts.get("spotify:track:a"), Some(&0));
+
+        let mut app = headless_app();
+        app.receive_play_counts("spotify:album:one".into(), 0, Ok(data()));
+        receive_songs(&mut app);
+        assert_eq!(playable(&app), [Some(false), None]);
+
+        // Refresh reloads the songs with the album, and the play counts
+        // are not asked again.
+        app.album_pages.insert("one".into(), AlbumPage::default());
+        app.handle_api(ApiResponse::Album {
+            id: "one".into(),
+            result: Ok(Album {
+                tracks: Some(songs()),
+                ..Default::default()
+            }),
+        });
+        assert_eq!(playable(&app), [Some(false), None]);
+
+        // Another account's answer does not grey this one's songs.
+        app.reset_data();
+        receive_songs(&mut app);
+        assert_eq!(playable(&app), [None, None]);
+
+        // Songs of a countdown page play once the album is out.
+        let mut app = headless_app();
+        let upcoming = crate::prerelease::Prerelease::decode(
+            include_bytes!("testdata/prerelease.pb"),
+            "spotify:prerelease:0kRaNkRxpO16BjxJU0IQAL",
+        )
+        .unwrap();
+        app.album_pages.insert(
+            "one".into(),
+            AlbumPage {
+                prerelease: Some(upcoming),
+                ..Default::default()
+            },
+        );
+        app.receive_play_counts("spotify:album:one".into(), 0, Ok(data()));
+        app.album_pages.remove("one");
+        receive_songs(&mut app);
+        assert_eq!(playable(&app), [None, None]);
     }
 
     /// A change Spotify pushes for another device is polled at once. A
@@ -37369,6 +41569,295 @@ mod tests {
         ));
     }
 
+    /// A partial cache cannot tell which of the unseen songs are duplicates.
+    /// Both local and remote answers must preserve the selected order and the
+    /// insertion point, including repeated selections of an absent song.
+    #[test]
+    fn skipping_duplicates_uses_complete_membership_and_keeps_pending_prompts() {
+        for cache in ["complete", "partial", "absent"] {
+            for selection in [
+                vec!["first", "existing", "hidden", "last", "first"],
+                vec!["existing", "hidden"],
+                vec!["first", "last"],
+            ] {
+                let mut app = headless_app();
+                app.backend.set_offline(true);
+                if cache != "absent" {
+                    app.playlist_pages.insert(
+                        "target".into(),
+                        PlaylistPage {
+                            items: PagedList {
+                                items: if cache == "complete" {
+                                    vec![
+                                        cached_playlist_row("spotify:track:existing"),
+                                        cached_playlist_row("spotify:track:hidden"),
+                                    ]
+                                } else {
+                                    vec![cached_playlist_row("spotify:track:existing")]
+                                },
+                                total: Some(2),
+                                next_offset: (cache == "partial").then_some(1),
+                                loaded_once: true,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        },
+                    );
+                }
+                let items = selection
+                    .iter()
+                    .map(|id| {
+                        cached_playlist_row(&format!("spotify:track:{id}"))
+                            .playable()
+                            .unwrap()
+                            .clone()
+                    })
+                    .collect();
+                app.request_playlist_add("target".into(), "Target".into(), items, Some(0));
+                if cache != "complete" {
+                    let requests = app.backend.take_playlist_add_requests();
+                    let [
+                        ApiRequest::CheckPlaylistDuplicates {
+                            playlist_id,
+                            playlist_name,
+                            items,
+                            position,
+                        },
+                    ] = requests.as_slice()
+                    else {
+                        panic!("complete membership must be checked");
+                    };
+                    let duplicates = items
+                        .iter()
+                        .map(PlayableItem::uri)
+                        .filter(|uri| {
+                            matches!(*uri, "spotify:track:existing" | "spotify:track:hidden")
+                        })
+                        .map(str::to_string)
+                        .collect();
+                    app.handle_api(ApiResponse::PlaylistDuplicatesChecked {
+                        playlist_id: playlist_id.clone(),
+                        playlist_name: playlist_name.clone(),
+                        items: items.clone(),
+                        position: *position,
+                        result: Ok(duplicates),
+                    });
+                }
+                if selection.contains(&"existing") {
+                    assert!(app.backend.take_playlist_add_requests().is_empty());
+                    let Some(Dialog::ConfirmPlaylistDuplicates {
+                        playlist_id,
+                        playlist_name,
+                        items,
+                        position,
+                        duplicate_uris,
+                        duplicate_check_complete: true,
+                    }) = app.dialog.take()
+                    else {
+                        panic!("duplicate dialog");
+                    };
+                    app.duplicate_prompts.push_back(Dialog::Shortcuts);
+                    app.apply(
+                        Action::SkipPlaylistDuplicates {
+                            playlist_id,
+                            playlist_name,
+                            items,
+                            position,
+                            duplicate_uris,
+                        },
+                        &egui::Context::default(),
+                    );
+                    assert!(matches!(app.dialog, Some(Dialog::Shortcuts)));
+                } else {
+                    assert!(app.dialog.is_none(), "no duplicates need no dialog");
+                }
+                let expected: Vec<String> = selection
+                    .iter()
+                    .filter(|id| !matches!(**id, "existing" | "hidden"))
+                    .map(|id| format!("spotify:track:{id}"))
+                    .collect();
+                let requests = app.backend.take_playlist_add_requests();
+                if expected.is_empty() {
+                    assert!(requests.is_empty(), "all duplicates must make no write");
+                    assert!(!app.playlist_busy);
+                } else {
+                    assert!(
+                        matches!(requests.as_slice(),
+                        [ApiRequest::AddToPlaylist { uris, position: Some(0), .. }]
+                            if *uris == expected),
+                        "{cache}: {selection:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn skipping_playlist_duplicates_adds_only_missing_songs_in_order() {
+        let mut app = headless_app();
+        app.backend.set_offline(true);
+        app.playlist_pages.insert(
+            "target".into(),
+            PlaylistPage {
+                items: PagedList {
+                    items: vec![
+                        cached_playlist_row("spotify:track:existing"),
+                        cached_playlist_row("spotify:track:other"),
+                    ],
+                    total: Some(2),
+                    loaded_once: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let items = ["first", "existing", "last"]
+            .into_iter()
+            .map(|id| cached_playlist_row(&format!("spotify:track:{id}")))
+            .map(|row| row.playable().unwrap().clone())
+            .collect();
+
+        app.apply(
+            Action::SkipPlaylistDuplicates {
+                playlist_id: "target".into(),
+                playlist_name: "Target".into(),
+                items,
+                position: Some(2),
+                duplicate_uris: vec!["spotify:track:existing".into()],
+            },
+            &egui::Context::default(),
+        );
+
+        assert!(matches!(
+            app.backend.take_playlist_add_requests().as_slice(),
+            [ApiRequest::AddToPlaylist { uris, position: Some(2), .. }]
+                if uris == &["spotify:track:first", "spotify:track:last"]
+        ));
+        assert_eq!(
+            app.playlist_pages["target"]
+                .items
+                .items
+                .iter()
+                .map(|row| row.playable().unwrap().uri())
+                .collect::<Vec<_>>(),
+            [
+                "spotify:track:existing",
+                "spotify:track:other",
+                "spotify:track:first",
+                "spotify:track:last"
+            ]
+        );
+    }
+
+    #[test]
+    fn pending_duplicate_prompts_skip_songs_added_by_earlier_answers() {
+        for keep_added_rows in [false, true] {
+            let mut app = headless_app();
+            app.backend.set_offline(true);
+            app.playlist_pages.insert(
+                "target".into(),
+                PlaylistPage {
+                    items: PagedList {
+                        items: vec![cached_playlist_row("spotify:track:a")],
+                        total: Some(1),
+                        next_offset: None,
+                        loaded_once: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+            for selection in [
+                vec!["a", "b"],
+                vec!["a", "b", "c", "d", "c"],
+                vec!["a", "b", "c"],
+            ] {
+                let items = selection
+                    .into_iter()
+                    .map(|id| {
+                        cached_playlist_row(&format!("spotify:track:{id}"))
+                            .playable()
+                            .unwrap()
+                            .clone()
+                    })
+                    .collect();
+                app.request_playlist_add("target".into(), "Target".into(), items, Some(0));
+            }
+            assert_eq!(app.duplicate_prompts.len(), 2);
+            for expected in [
+                vec!["spotify:track:b"],
+                vec!["spotify:track:c", "spotify:track:d", "spotify:track:c"],
+                vec![],
+            ] {
+                let Some(Dialog::ConfirmPlaylistDuplicates {
+                    playlist_id,
+                    playlist_name,
+                    items,
+                    position,
+                    duplicate_uris,
+                    ..
+                }) = app.dialog.clone()
+                else {
+                    panic!("pending duplicate question")
+                };
+                app.apply(
+                    Action::SkipPlaylistDuplicates {
+                        playlist_id,
+                        playlist_name,
+                        items,
+                        position,
+                        duplicate_uris,
+                    },
+                    &egui::Context::default(),
+                );
+                let requests = app.backend.take_playlist_add_requests();
+                if expected.is_empty() {
+                    assert!(requests.is_empty(), "all songs were already added");
+                } else {
+                    assert!(matches!(requests.as_slice(),
+                        [ApiRequest::AddToPlaylist { uris, position: Some(0), .. }] if *uris == expected));
+                }
+                if !keep_added_rows {
+                    // A different visible slice may no longer contain the added rows.
+                    // The optimistic membership still remembers those additions.
+                    app.playlist_pages
+                        .get_mut("target")
+                        .unwrap()
+                        .items
+                        .items
+                        .retain(|row| row.playable().unwrap().uri() == "spotify:track:a");
+                }
+            }
+            assert!(app.dialog.is_none());
+            assert!(app.duplicate_prompts.is_empty());
+        }
+    }
+
+    #[test]
+    fn skipping_all_playlist_duplicates_makes_no_write() {
+        let mut app = headless_app();
+        app.backend.set_offline(true);
+        let items = ["same", "same"]
+            .into_iter()
+            .map(|id| cached_playlist_row(&format!("spotify:track:{id}")))
+            .map(|row| row.playable().unwrap().clone())
+            .collect();
+
+        app.apply(
+            Action::SkipPlaylistDuplicates {
+                playlist_id: "target".into(),
+                playlist_name: "Target".into(),
+                items,
+                position: None,
+                duplicate_uris: vec!["spotify:track:same".into()],
+            },
+            &egui::Context::default(),
+        );
+
+        assert!(app.backend.take_playlist_add_requests().is_empty());
+        assert!(!app.playlist_pages.contains_key("target"));
+    }
+
     /// Copying picked songs puts their links on the clipboard, one per
     /// line. Pasting links into an editable playlist appends the songs:
     /// ones this app has shown get their rows at once, and the rest wait
@@ -38344,6 +42833,85 @@ mod tests {
     }
 
     #[test]
+    fn failed_duplicate_checks_keep_known_duplicates_behind_confirmation() {
+        for known in [false, true] {
+            for confirm in [false, true] {
+                let mut app = headless_app();
+                app.backend.set_offline(true);
+                app.playlist_pages.insert(
+                    "target".into(),
+                    PlaylistPage {
+                        items: PagedList {
+                            items: vec![cached_playlist_row(if known {
+                                "spotify:track:existing"
+                            } else {
+                                "spotify:track:other"
+                            })],
+                            total: Some(3),
+                            next_offset: Some(1),
+                            loaded_once: true,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                );
+                let items = ["existing", "new"]
+                    .map(|id| {
+                        cached_playlist_row(&format!("spotify:track:{id}"))
+                            .playable()
+                            .unwrap()
+                            .clone()
+                    })
+                    .to_vec();
+                app.request_playlist_add("target".into(), "Target".into(), items.clone(), Some(1));
+                assert!(matches!(
+                    app.backend.take_playlist_add_requests().as_slice(),
+                    [ApiRequest::CheckPlaylistDuplicates { .. }]
+                ));
+                app.handle_api(ApiResponse::PlaylistDuplicatesChecked {
+                    playlist_id: "target".into(),
+                    playlist_name: "Target".into(),
+                    items: items.clone(),
+                    position: Some(1),
+                    result: Err(crate::api::ApiError::RateLimited),
+                });
+                if known {
+                    assert!(!app.playlist_busy);
+                    assert!(app.backend.take_playlist_add_requests().is_empty());
+                    assert!(matches!(app.dialog,
+                        Some(Dialog::ConfirmPlaylistDuplicates {
+                            duplicate_check_complete: false,
+                            ref duplicate_uris, ..
+                        }) if duplicate_uris == &["spotify:track:existing"]));
+                    let ctx = egui::Context::default();
+                    if confirm {
+                        app.apply(
+                            Action::ConfirmAddToPlaylist {
+                                playlist_id: "target".into(),
+                                playlist_name: "Target".into(),
+                                items,
+                                position: Some(1),
+                            },
+                            &ctx,
+                        );
+                    } else {
+                        app.apply(Action::CloseDialog, &ctx);
+                        assert!(app.backend.take_playlist_add_requests().is_empty());
+                        continue;
+                    }
+                } else {
+                    assert!(app.dialog.is_none());
+                }
+                assert!(
+                    matches!(app.backend.take_playlist_add_requests().as_slice(),
+                    [ApiRequest::AddToPlaylist { uris, position: Some(1), .. }]
+                    if uris == &["spotify:track:existing", "spotify:track:new"])
+                );
+            }
+        }
+    }
+
+    #[test]
     fn adding_an_existing_song_asks_before_writing_it_again() {
         let mut app = headless_app();
         app.backend.set_offline(true);
@@ -38745,6 +43313,7 @@ mod tests {
                 items: Vec::new(),
                 position: None,
                 duplicate_uris: Vec::new(),
+                duplicate_check_complete: true,
             });
         }
 
@@ -45627,6 +50196,7 @@ mod tests {
         app.handle_api(ApiResponse::SavedChanged {
             uris: vec!["spotify:track:new".into()],
             saved: true,
+            done: 1,
             result: Ok(()),
         });
         assert_eq!(
@@ -45694,6 +50264,7 @@ mod tests {
         app.handle_api(ApiResponse::SavedChanged {
             uris: vec!["spotify:track:goes".into()],
             saved: false,
+            done: 1,
             result: Ok(()),
         });
 
@@ -45972,5 +50543,363 @@ mod tests {
         let server_err =
             widgets::sanitize_error_message("500 Internal Server Error", Locale::English);
         assert_eq!(server_err.as_ref(), "500 Internal Server Error");
+    }
+
+    /// A page of Liked Songs in which every 100th song credits "a1".
+    fn artist_liked_page(offset: u32, total: u32) -> ApiPage<SavedTrack> {
+        let mut page = liked_page(offset, total);
+        for (index, item) in page.items.iter_mut().enumerate() {
+            let position = offset + index as u32;
+            let id = if position.is_multiple_of(100) {
+                "a1"
+            } else {
+                "a2"
+            };
+            item.track.artists = vec![ArtistRef {
+                id: Some(id.into()),
+                name: id.into(),
+                uri: Some(format!("spotify:artist:{id}")),
+            }];
+        }
+        page
+    }
+
+    /// An app signed in and online, with the cache an earlier run left:
+    /// `loaded` of `total` liked songs, too old to trust.
+    fn app_with_old_liked_cache(name: &str, loaded: u32, total: u32) -> (App, crate::liked::Cache) {
+        let mut seed = crate::liked::LikedSongs::default();
+        for offset in (0..loaded).step_by(50) {
+            seed.absorb(offset, artist_liked_page(offset, total), 0);
+        }
+        let mut app = test_app(name);
+        app.soloist_onboarding = crate::settings::SoloistOnboarding::Complete;
+        app.backend.set_offline(true);
+        app.network_reachable = true;
+        app.auth = AuthStatus::Connected {
+            username: "alice".into(),
+        };
+        app.user = Some(User {
+            id: "alice".into(),
+            ..Default::default()
+        });
+        for id in ["a1", "a3"] {
+            app.artist_pages.insert(
+                id.into(),
+                ArtistPage {
+                    artist: Loadable::Loaded(crate::api::models::Artist {
+                        id: id.into(),
+                        name: id.into(),
+                        uri: format!("spotify:artist:{id}"),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+        }
+        (app, seed.checkpoint("alice".into(), true).unwrap())
+    }
+
+    fn answer_liked(app: &mut App, page: ApiPage<SavedTrack>) {
+        app.handle_api(ApiResponse::SavedTracks {
+            offset: page.offset,
+            generation: app.liked_songs.generation,
+            account_id: Some("alice".into()),
+            result: Ok(page),
+        });
+    }
+
+    /// Draws the current page and applies what it asks for. Returns the
+    /// names of its buttons and the text drawn.
+    fn draw_page(ctx: &egui::Context, app: &mut App) -> Vec<String> {
+        let mut said = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            output.textures_delta.clear();
+            said = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::epaint::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+        }
+        said
+    }
+
+    /// Opening an artist never reads a large library: an old cache costs one
+    /// request, and the count shows only once that says the cache is right.
+    #[test]
+    fn an_artist_page_checks_a_large_liked_library_with_one_request() {
+        const TOTAL: u32 = 14_000;
+        let (mut app, cache) = app_with_old_liked_cache("artist-liked-large", TOTAL, TOTAL);
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.open(Page::Artist("a1".into()));
+        assert!(app.backend.take_saved_tracks_requests().is_empty());
+        app.receive_liked_cache("alice", app.liked_songs.generation, Some(cache));
+        assert_eq!(app.backend.take_saved_tracks_requests(), [0]);
+        assert_eq!(app.library.liked.items.len(), TOTAL as usize);
+        assert!(!app.liked_songs_counted(), "an old count may be wrong");
+        let said = draw_page(&ctx, &mut app);
+        assert!(!said.iter().any(|text| text.starts_with("You've liked")));
+
+        answer_liked(&mut app, artist_liked_page(0, TOTAL));
+        let said = draw_page(&ctx, &mut app);
+        assert!(
+            said.iter().any(|text| text == "You've liked 140 songs"),
+            "{said:?}"
+        );
+        app.open(Page::Artist("a3".into()));
+        app.open(Page::Artist("a1".into()));
+        draw_page(&ctx, &mut app);
+        assert!(
+            app.backend.take_saved_tracks_requests().is_empty(),
+            "nothing more is read"
+        );
+        app.backend.shutdown();
+    }
+
+    /// Without a cache an artist page reads one page, and their list reads
+    /// the rest one page at a time while it needs more rows. No count shows
+    /// before every liked song is loaded.
+    #[test]
+    fn an_artists_liked_songs_load_as_their_list_needs_them() {
+        const TOTAL: u32 = 300;
+        let (mut app, _) = app_with_old_liked_cache("artist-liked-cold", 50, TOTAL);
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.open(Page::Artist("a1".into()));
+        app.receive_liked_cache("alice", app.liked_songs.generation, None);
+        assert_eq!(app.backend.take_saved_tracks_requests(), [0]);
+        answer_liked(&mut app, artist_liked_page(0, TOTAL));
+        let said = draw_page(&ctx, &mut app);
+        assert!(said.iter().any(|text| text == "Liked Songs"), "{said:?}");
+        assert!(
+            !said.iter().any(|text| text.starts_with("You've liked")),
+            "one of 50 songs is no count: {said:?}"
+        );
+        assert!(
+            app.backend.take_saved_tracks_requests().is_empty(),
+            "the artist page asks for no more"
+        );
+
+        app.open(Page::ArtistLikedSongs("a1".into()));
+        assert!(
+            app.backend.take_saved_tracks_requests().is_empty(),
+            "nor does opening the list, until it is drawn"
+        );
+        for offset in (50..TOTAL).step_by(50) {
+            let said = draw_page(&ctx, &mut app);
+            assert_eq!(app.backend.take_saved_tracks_requests(), [offset]);
+            assert!(!said.iter().any(|text| text.contains("songs,")), "{said:?}");
+            draw_page(&ctx, &mut app);
+            assert!(
+                app.backend.take_saved_tracks_requests().is_empty(),
+                "one page at a time"
+            );
+            answer_liked(&mut app, artist_liked_page(offset, TOTAL));
+        }
+        draw_page(&ctx, &mut app);
+        assert!(app.backend.take_saved_tracks_requests().is_empty());
+        assert!(app.liked_songs_counted());
+        assert_eq!(app.liked_song_count_for_artist("a1"), 3);
+        app.backend.shutdown();
+    }
+
+    /// A sorted Liked Songs loads whole, but not from an artist's page: it
+    /// goes on once Liked Songs is open.
+    #[test]
+    fn a_sorted_liked_songs_does_not_load_whole_from_an_artist_page() {
+        let (mut app, _) = app_with_old_liked_cache("artist-liked-sorted", 50, 200);
+        app.table_sorts.insert(
+            Page::LikedSongs,
+            TableSort {
+                column: SortColumn::Title,
+                ascending: true,
+            },
+        );
+        app.open(Page::Artist("a1".into()));
+        app.receive_liked_cache("alice", app.liked_songs.generation, None);
+        assert_eq!(app.backend.take_saved_tracks_requests(), [0]);
+        answer_liked(&mut app, artist_liked_page(0, 200));
+        assert!(app.backend.take_saved_tracks_requests().is_empty());
+        app.open(Page::LikedSongs);
+        for offset in [50, 100, 150] {
+            assert_eq!(app.backend.take_saved_tracks_requests(), [offset]);
+            answer_liked(&mut app, artist_liked_page(offset, 200));
+        }
+        assert!(app.liked_songs_counted());
+        app.backend.shutdown();
+    }
+
+    /// The list of an artist whose songs have not turned up yet keeps
+    /// looking, and says there are none only once it has seen every song.
+    /// Leaving it ends the search.
+    #[test]
+    fn a_list_without_a_song_yet_keeps_looking_only_while_open() {
+        const TOTAL: u32 = 200;
+        const NONE: &str = "No liked songs by this artist.";
+        let (mut app, _) = app_with_old_liked_cache("artist-liked-none", 50, TOTAL);
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.open(Page::ArtistLikedSongs("a3".into()));
+        app.receive_liked_cache("alice", app.liked_songs.generation, None);
+        assert_eq!(app.backend.take_saved_tracks_requests(), [0]);
+        answer_liked(&mut app, artist_liked_page(0, TOTAL));
+        assert!(!draw_page(&ctx, &mut app).iter().any(|text| text == NONE));
+        assert_eq!(app.backend.take_saved_tracks_requests(), [50]);
+        app.open(Page::Artist("a3".into()));
+        answer_liked(&mut app, artist_liked_page(50, TOTAL));
+        draw_page(&ctx, &mut app);
+        assert!(app.backend.take_saved_tracks_requests().is_empty());
+        app.open(Page::ArtistLikedSongs("a3".into()));
+        for offset in [100, 150] {
+            assert!(!draw_page(&ctx, &mut app).iter().any(|text| text == NONE));
+            assert_eq!(app.backend.take_saved_tracks_requests(), [offset]);
+            answer_liked(&mut app, artist_liked_page(offset, TOTAL));
+        }
+        assert!(draw_page(&ctx, &mut app).iter().any(|text| text == NONE));
+        app.backend.shutdown();
+    }
+
+    /// Songs unliked elsewhere leave the artist page without a count and
+    /// without another request; only their list reads the songs again.
+    #[test]
+    fn a_changed_library_is_read_again_only_for_the_list() {
+        let (mut app, cache) = app_with_old_liked_cache("artist-liked-changed", 200, 200);
+        app.open(Page::Artist("a1".into()));
+        app.receive_liked_cache("alice", app.liked_songs.generation, Some(cache));
+        assert_eq!(app.backend.take_saved_tracks_requests(), [0]);
+        answer_liked(&mut app, artist_liked_page(0, 150));
+        app.open(Page::Artist("a3".into()));
+        app.open(Page::Artist("a1".into()));
+        assert!(app.backend.take_saved_tracks_requests().is_empty());
+        assert!(!app.liked_songs_counted());
+        assert_eq!(app.liked_songs_total(), None);
+
+        app.open(Page::ArtistLikedSongs("a1".into()));
+        for offset in [0, 50, 100] {
+            assert_eq!(app.backend.take_saved_tracks_requests(), [offset]);
+            answer_liked(&mut app, artist_liked_page(offset, 150));
+        }
+        assert!(app.backend.take_saved_tracks_requests().is_empty());
+        assert!(app.liked_songs_counted());
+        assert_eq!(app.liked_song_count_for_artist("a1"), 2);
+        assert_eq!(app.liked_songs_total(), Some(150));
+        app.backend.shutdown();
+    }
+
+    /// A failed check is no error on the artist page, is not repeated there,
+    /// and leaves Liked Songs to load as usual. On the list it shows.
+    #[test]
+    fn a_failed_liked_check_stays_quiet_on_the_artist_page() {
+        let fail = |app: &mut App| {
+            app.handle_api(ApiResponse::SavedTracks {
+                offset: 0,
+                generation: app.liked_songs.generation,
+                account_id: Some("alice".into()),
+                result: Err(crate::api::ApiError::Network("down".into())),
+            });
+        };
+        let (mut app, cache) = app_with_old_liked_cache("artist-liked-failed", 200, 200);
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.open(Page::Artist("a1".into()));
+        app.receive_liked_cache("alice", app.liked_songs.generation, Some(cache));
+        assert_eq!(app.backend.take_saved_tracks_requests(), [0]);
+        fail(&mut app);
+        assert!(app.library.liked.error.is_none());
+        assert!(!app.library.liked.loading);
+        assert_eq!(app.library.liked.items.len(), 200, "the rows stay");
+        draw_page(&ctx, &mut app);
+        assert!(app.backend.take_saved_tracks_requests().is_empty());
+
+        app.open(Page::ArtistLikedSongs("a1".into()));
+        assert_eq!(app.backend.take_saved_tracks_requests(), [0]);
+        fail(&mut app);
+        assert!(app.library.liked.error.is_some());
+        draw_page(&ctx, &mut app);
+        assert!(
+            app.backend.take_saved_tracks_requests().is_empty(),
+            "a failure waits for Retry"
+        );
+        app.reload(Page::ArtistLikedSongs("a1".into()));
+        assert_eq!(app.backend.take_saved_tracks_requests(), [0]);
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn liked_song_count_for_artist_matches_any_credit_and_updates_on_change() {
+        let mut app = test_app("artist-liked-count");
+        let make_track = |id: &str, artists: &[&str]| Track {
+            id: Some(id.into()),
+            uri: format!("spotify:track:{id}"),
+            name: id.into(),
+            artists: artists
+                .iter()
+                .map(|a| ArtistRef {
+                    id: Some((*a).into()),
+                    name: (*a).into(),
+                    uri: Some(format!("spotify:artist:{a}")),
+                })
+                .collect(),
+            ..Track::default()
+        };
+
+        let first = make_track("t1", &["a1"]);
+        let feat = make_track("t2", &["a2", "a1", "a1"]);
+        let other = make_track("t3", &["a2"]);
+        app.library.liked.items = vec![
+            SavedTrack {
+                added_at: None,
+                track: first,
+            },
+            SavedTrack {
+                added_at: None,
+                track: feat,
+            },
+            SavedTrack {
+                added_at: None,
+                track: other,
+            },
+        ];
+        app.library.liked.loaded_once = true;
+        app.library.liked.revision = 1;
+
+        assert_eq!(app.liked_song_count_for_artist("a1"), 2);
+        assert_eq!(app.liked_song_count_for_artist("a2"), 2);
+        assert_eq!(app.liked_song_count_for_artist("a3"), 0);
+
+        app.library.liked.items.remove(0);
+        app.library.liked.revision = 2;
+        assert_eq!(app.liked_song_count_for_artist("a1"), 1);
+
+        // Account switch clears cached counts even if the new library starts at the same revision.
+        app.reset_data();
+        app.library.liked.revision = 2;
+        assert_eq!(app.liked_song_count_for_artist("a1"), 0);
+
+        // Liking an unplayed artist Popular track updates the count immediately.
+        let popular = make_track("pop1", &["a9"]);
+        app.artist_pages.insert(
+            "a9".into(),
+            ArtistPage {
+                top_tracks: Loadable::Loaded(vec![popular.clone()]),
+                ..ArtistPage::default()
+            },
+        );
+        assert!(app.change_liked_song(&popular.uri, true));
+        app.sync_liked_songs();
+        assert_eq!(app.liked_song_count_for_artist("a9"), 1);
     }
 }

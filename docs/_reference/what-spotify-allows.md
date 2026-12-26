@@ -154,9 +154,20 @@ clients. Spotifast uses its session for:
   by a song, playlist, album, or artist. Each resolution is a fresh mix of 50
   songs, so a radio page plays the songs it shows rather than asking again.
 - **Audiobook detection** for saved shows, which the Web API lists as podcasts.
+- **Subscriber-only episodes**, which only a podcast's paying subscribers can
+  play, from the session's `EPISODE_ACCESS` metadata, one batched read per
+  page of episodes and at most one per episode while signed in. Spotify
+  refuses librespot their audio key, so for an account that does not
+  subscribe they show a lock and do not start. Until the read answers, or
+  when it fails, they look and play like any other episode.
 - **Play counts** on album pages and an artist's popular songs, from the
   Pathfinder queries Spotify's own pages make. The Web API has none. When
   the read fails, the lists leave the counts out.
+- **Unavailable songs on album pages**, from the same album query: a song
+  this account cannot play is greyed out. The Web API says so only for a
+  request tied to one market, which replaces a relinked song's ID. The
+  `linked_from` field that names the album's own song is deprecated, and
+  Spotify's February 2026 changes removed it for apps in Development Mode.
 - **Monthly listeners** on an artist page, from the same artist query. The
   Web API has no such number.
 - **Listening activity**: what the people the account follows are playing,

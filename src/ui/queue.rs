@@ -339,10 +339,15 @@ const SECTION_GAP: f32 = 14.0;
 fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     let palette = app.palette;
     // Neither the Web API nor librespot can reorder or insert into a live
-    // remote queue, so without local playback active every drop just
-    // appends, same as the "Add to queue" menu item.
+    // remote queue, so without local playback active a song dropped from
+    // elsewhere just appends, same as the "Add to queue" menu item.
     let reorderable = app.queue_locally_reorderable();
-    if !reorderable && let Some(track) = queue_drop(ui, ui.clip_rect()) {
+    if !reorderable
+        && let Some(track) = queue_drop(ui, ui.clip_rect())
+        // A row of the queue itself is queued already and cannot move
+        // here, so appending it would only queue the song a second time.
+        && !track.from_queue
+    {
         app.actions.push(Action::QueueMany {
             songs: track
                 .items
@@ -422,6 +427,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
                 show_album: !compact,
                 added_at: None,
                 added_by: None,
+                added_by_id: None,
                 show_added_by: false,
                 show_plays: false,
                 compact,
@@ -438,7 +444,12 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     if queue_is_empty(app) {
         // Nothing queued at all yet: the only slot a drop could land on is
         // the first one.
-        if reorderable && let Some(track) = queue_drop(ui, ui.clip_rect()) {
+        if reorderable
+            && let Some(track) = queue_drop(ui, ui.clip_rect())
+            // A queue row still held once the queue has emptied is the
+            // song that just started, not a song to queue again.
+            && !track.from_queue
+        {
             app.actions.push(Action::InsertInQueue {
                 items: track.items.clone(),
                 position: 0,
@@ -501,7 +512,14 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
         );
         let move_slot = reorderable
             .then(|| {
-                egui::DragAndDrop::payload::<DragTrack>(ui.ctx())?;
+                let held = egui::DragAndDrop::payload::<DragTrack>(ui.ctx())?;
+                // A queue row that carries no place to move from is a
+                // Next up row, or one picked up while another device was
+                // playing. It cannot move, and inserting it would queue a
+                // second copy of its song, so it gets no slot.
+                if held.from_queue && held.from.is_none() {
+                    return None;
+                }
                 if !ui.rect_contains_pointer(section_rect) {
                     return None;
                 }
@@ -686,6 +704,7 @@ fn recents_contents(app: &mut App, ui: &mut egui::Ui) {
                 show_album: false,
                 added_at: entry.played_at.as_deref(),
                 added_by: None,
+                added_by_id: None,
                 show_added_by: false,
                 show_plays: false,
                 compact: true,
@@ -767,6 +786,7 @@ fn queue_row(app: &mut App, ui: &mut egui::Ui, index: usize, compact: bool, shif
             show_album: !compact,
             added_at: None,
             added_by: None,
+            added_by_id: None,
             show_added_by: false,
             show_plays: false,
             compact,

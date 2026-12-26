@@ -19,8 +19,8 @@ remembered across launches and updates; existing Soloist listeners continue
 straight into the app. An interrupted setup resumes on the next launch.
 Soloist is Spotify's separate software, downloaded from Spotify when you
 choose to enable it. It supports lossless playback. Its API does not report
-the audio format actually delivered, but its log does: while it plays here, a
-badge in the player bar shows what Soloist reports for the playing song.
+the audio format actually delivered, but its log does: while it plays here, the
+player bar shows what Soloist reports under the playing song's artist.
 
 ## Setup
 
@@ -126,8 +126,9 @@ may prevent the downloaded program from running or reaching the audio service.
 ## Updates
 
 Soloist builds expire **90 days after their build date**, rather than after
-installation. Spotifast reads the build date from the executable. During its
-last 30 days it checks daily, while running, for a fresh download. It stages
+installation. Spotifast reads the build date from the executable. While
+running, it checks weekly for a fresh download, and daily during the build's
+last 30 days. It stages
 the replacement without interrupting music, then applies it when the player
 is inactive or Spotifast restarts. A paused active session also waits, to
 preserve its queue. If Spotify has not published a usable replacement, the
@@ -171,18 +172,29 @@ High, Very high or Lossless; **Spotify's default** writes neither), and
 restarts Soloist about half a second after the last one, and the song it was
 playing carries on. If Spotify cannot hand that song back, as when it came
 from a plain list of songs, Spotifast starts it again from where it had got
-to. Lossless needs an
+to.
+
+Spotify is moving these choices from Soloist's data folder to its own
+servers, where the device menu in Spotify's apps sets them, and Soloist then
+ignores the keys. So Spotifast also stores a change of **Audio quality** or
+**Normalize volume** there, for its own Soloist device only, once Soloist and
+the playback session are both connected (**Spotify access** in Settings
+authorizes that session). It stores each choice once, so a later one made in a
+Spotify app stays until you change Spotifast's again. A song Soloist has in its
+cache can keep the quality it was saved in.
+
+Lossless needs an
 account that includes it. Soloist logs a normalization mode and gain for every
 song even with normalization off; its output is then unscaled. Autoplay,
 gapless playback and crossfade are not exposed.
 
-The badge in the player bar shows the codec Soloist reports for the playing
-song with its bit depth and sample rate, such as `FLAC 24/44.1`, or the
+The line under the artist in the player bar shows the codec Soloist reports for
+the playing song with its bit depth and sample rate, such as `FLAC 24/44.1`, or the
 bitrate for a lossy stream, such as `Vorbis 160`. Lossless shows in the accent
 colour. The bit depth follows from Spotify's quality tier and the file's
-bitrate. Hovering the badge lists the bitrate, the quality tier, the decoded
+bitrate. Hovering it lists the bitrate, the quality tier, the decoded
 and output formats and whether normalization is on. It appears only while
-Soloist on this computer plays, and gives way first in a narrow window.
+Soloist on this computer plays.
 
 Its
 [startup options](https://developer.spotify.com/documentation/soloist/reference/command-line)
@@ -199,20 +211,21 @@ through the existing Spotify playback request, retaining its context and
 position; it does not skip through earlier songs or shorten the playlist.
 Liked Songs is the exception: Soloist cannot load it as a context, so
 when Liked Songs starts on Soloist, Spotifast hands it the songs as a list,
-starting on the chosen song even with shuffle on. With shuffle off, a chosen
-song starts as soon as it and at least 20 songs after it have loaded, and the
-list holds the songs loaded around it. Otherwise Spotifast waits for every
-page to load and hands Soloist all of Liked Songs. With shuffle on,
-Spotifast sends the start request first and enables shuffle afterwards, so
-starting the list does not reset shuffle to off; the chosen song remains
-the starting song. Spotify then reports no context for that play, and the
-list stops at its end. Liked Songs started before every page has loaded,
-from the sidebar or Home with no song chosen, loads the remaining pages and
-starts once they have arrived, unless you pause, skip or choose a device first. If loading
-cannot finish, such as offline or when a page fails, Spotifast plays the
-songs it has and says why the rest are missing. Sorted or filtered Liked Songs
-views still play their shown rows as a plain list, capped at 500 songs from
-the chosen row.
+starting on the chosen song even with shuffle on. With shuffle off, it starts
+as soon as the first song and at least 20 songs after it have loaded, and the
+list holds the songs loaded around it. More pages load behind the song for the
+next play. With shuffle on, Spotifast waits for every page to load, so the
+songs can come from all of Liked Songs. A list holds up to 1,500 songs: the
+ones from the chosen song on, or with shuffle on, songs drawn from the whole
+library. With shuffle on, Spotifast sends the start request first and enables
+shuffle afterwards, so starting the list does not reset shuffle to off; the
+chosen song remains the starting song. Spotify then reports no context for
+that play, and the list stops at its end. A play still waiting for its songs
+starts once they have arrived, unless you pause, skip or choose a device
+first. If loading cannot finish, such as offline or when a page fails,
+Spotifast plays the songs it has and says why the rest are missing. Sorted or
+filtered Liked Songs views still play their shown rows as a plain list, capped
+at 500 songs from the chosen row.
 When none can be loaded, Spotifast says why instead of playing.
 A song played on its own, such as one from a search or the `play-uri` and
 `play-search` commands, goes to Soloist's
@@ -400,7 +413,8 @@ those names alone do not establish an integration.
 Soloist runs with `--verbose`, which names each file it opens. What it prints
 goes to `soloist-output.log` in its private folder for your account, with your
 key, your account name, your home folder, long identifiers and URL queries
-replaced, and each start replaces the file. On Linux Spotifast reads it through
+replaced. Each start replaces the file and keeps the one before it as
+`soloist-output.previous.log`. On Linux Spotifast reads it through
 a terminal, which makes Soloist write each line as it happens. It is not
 part of `spotifast.log`. Read it before sharing it: it comes from Spotify's
 program, and Spotifast cannot say what else it contains.

@@ -79,7 +79,9 @@ Spotifast uses separate credentials for Web API access and local playback:
    per run; artist overviews are revalidated after ten minutes while viewed. A
    failed first read leaves the column out; an artist refresh keeps previously
    received counts visible. The artist query also carries the monthly listeners
-   shown on the artist page.
+   shown on the artist page. The album query also says which of its songs this
+   account cannot play, and the album page greys them out: the Web API's album
+   songs, asked for without a market, never say.
 
    The **Listening activity** panel also needs this session. While the panel
    is open, and only then, the session reads Spotify's private
@@ -88,6 +90,11 @@ Spotifast uses separate credentials for Web API access and local playback:
    are read once per run and kept in memory. Nothing from the panel is written
    to disk or logged. If the feed fails, the session's older
    `presence-view/v1/buddylist` stands in.
+
+   A changed Soloist audio quality or volume normalization is stored through
+   this session too, with one request to Spotify's private
+   `PlaybackSettingsService` naming Spotifast's own Soloist device
+   ([details](/soloist/#playback-and-current-limits)).
 
 When Soloist plays, **Settings → Spotify Soloist → Spotify access** keeps this separate
 connection available. **Authorize** opens the existing browser approval without
@@ -401,6 +408,13 @@ rate-limit handling. Unloaded
 rows are placeholders until their page arrives; scrolling never starts playback.
 Liked Songs does the same, one page of 50 songs through the Web API
 for each place you stop at.
+
+An artist page shows whether you liked songs of theirs from the Liked Songs
+already on this computer. When those were not checked in the last 15 minutes it
+asks for one page of 50, which also brings in songs liked since. The rest of
+Liked Songs is only read, a page at a time, on the artist's list of liked
+songs, as you scroll, sort or filter it. If songs were unliked elsewhere, that
+list first reads the ones it had again, as Liked Songs does.
 
 The playlist on screen is checked for changes every five minutes,
 or every 15 for your own. Playing from someone else's or Spotify's own
@@ -892,6 +906,13 @@ checks while the app session is active. If the engine reconnects, an
 interrupted check may be tried again; if metadata is unavailable, its label
 stays `Single`.
 
+The same endpoint, asked for `EPISODE_ACCESS`, says which podcast episodes on
+Home, a podcast's page, in search and among saved episodes only the podcast's
+subscribers can play. One request covers up to 50 episodes, and each episode
+is asked about once while the account stays signed in. A request that fails,
+or takes longer than 20 seconds, ends that check. An episode Spotify does not
+clearly mark stays playable.
+
 The engine discovers access points through `apresolve.spotify.com` and
 connects over TCP in the resolver's preference order: port 4070 first,
 falling back to 443 and 80. Only outbound connections are needed; no
@@ -1059,3 +1080,15 @@ Previously loaded recommendations remain visible. This is not a permanent
 capability decision: refreshing Home tries the request again. Network, sign-in,
 rate-limit and server errors retain their normal error handling. No alternate
 recommendation source is substituted.
+
+## Skipping songs already in a playlist
+
+Adding songs checks the destination's cached rows first. A complete playlist,
+or finding every selected song in a partial playlist, answers locally. Otherwise
+the existing Web API duplicate check reads playlist pages until every selected
+URI is found or the playlist ends. A partial cache finding only some of the
+selected songs cannot identify all duplicates. **Skip duplicates** adds only
+selected URIs absent from that answer, in selection order at the requested
+position. Before adding, it also excludes songs now known to be present,
+including songs added while this confirmation was waiting. If every selected
+song already exists, it sends no write.

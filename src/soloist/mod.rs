@@ -222,7 +222,7 @@ impl Drop for Handle {
     }
 }
 
-fn account_dir(dirs: &AppDirs, account: &str) -> PathBuf {
+pub(crate) fn account_dir(dirs: &AppDirs, account: &str) -> PathBuf {
     dirs.state
         .join("soloist")
         .join("accounts")
@@ -996,8 +996,9 @@ mod exit_guard {
 }
 
 /// Soloist's own account of why it stopped goes to a file beside its data.
-/// Each start replaces the file, and a long run stops at `OUTPUT_LIMIT`, so
-/// what led to an early exit is what stays.
+/// Each start replaces the file, keeping the run before it beside it: people
+/// restart before they report. A long run stops at `OUTPUT_LIMIT`, so what
+/// led to an early exit is what stays.
 async fn keep_output(
     path: &std::path::Path,
     redaction: redact::Redaction,
@@ -1005,6 +1006,7 @@ async fn keep_output(
     listening: &Arc<tokio::sync::Notify>,
     outputs: Vec<Output>,
 ) {
+    let _ = tokio::fs::rename(path, path.with_extension("previous.log")).await;
     let Ok(file) = tokio::fs::File::create(path).await else {
         return;
     };

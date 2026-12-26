@@ -3,7 +3,7 @@
 //! no per-app quota, so a playlist someone else owns opens without waiting on
 //! the shared app's rate limit.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use base64::Engine as _;
 use librespot_core::{FileId, Session, SpotifyUri, error::ErrorKind, spotify_id::SpotifyId};
@@ -466,12 +466,16 @@ pub struct PageMetadata {
     /// Songs' play counts by track URI, and an artist's monthly listeners
     /// under the artist's own URI.
     pub play_counts: HashMap<String, u64>,
+    /// An album's songs that Spotify says this account cannot play, by the
+    /// album's own track URI. The Web API's album answer carries no market,
+    /// so it never says.
+    pub unplayable: HashSet<String>,
     pub upcoming: Option<crate::prerelease::UpcomingRelease>,
 }
 
-/// Read song play counts and, for artists, monthly listeners and the
-/// upcoming release. None of them is available through the Web API. Songs
-/// without counts are left out.
+/// Read song play counts and, for albums, which songs cannot play, and for
+/// artists, monthly listeners and the upcoming release. None of them is
+/// available through the Web API. Songs without counts are left out.
 pub async fn page_metadata(
     session: &Session,
     web: &crate::api::ApiClient,
@@ -480,6 +484,7 @@ pub async fn page_metadata(
     let login = session.login5().auth_token().await?;
     let client_token = session.spclient().client_token().await?;
     let mut counts = HashMap::new();
+    let mut unplayable = HashSet::new();
     let mut upcoming = None;
     match crate::util::uri_kind(uri) {
         Some("album") => {
@@ -501,6 +506,7 @@ pub async fn page_metadata(
                     .pointer("/data/albumUnion/tracksV2")
                     .ok_or_else(|| anyhow::anyhow!("Spotify answered without the album's songs"))?;
                 let rows = play_counts_from(page, &mut counts);
+                unplayable_from(page, &mut unplayable);
                 let total = page
                     .get("totalCount")
                     .and_then(|total| total.as_u64())
@@ -544,6 +550,7 @@ pub async fn page_metadata(
     }
     Ok(PageMetadata {
         play_counts: counts,
+        unplayable,
         upcoming,
     })
 }
@@ -579,6 +586,31 @@ fn play_counts_from(list: &serde_json::Value, counts: &mut HashMap<String, u64>)
         }
     }
     rows.len()
+}
+
+/// Adds the songs of a Pathfinder album page whose `playability` says this
+/// account cannot play them. A song Spotify plays through a relinked
+/// recording is playable; rows that do not say are left out.
+fn unplayable_from(list: &serde_json::Value, unplayable: &mut HashSet<String>) {
+    let rows = list
+        .get("items")
+        .and_then(|items| items.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for row in rows {
+        let Some(track) = row.get("track") else {
+            continue;
+        };
+        let playable = track
+            .pointer("/playability/playable")
+            .and_then(|playable| playable.as_bool());
+        if let Some(uri) = track.get("uri").and_then(|uri| uri.as_str())
+            && uri.starts_with("spotify:track:")
+            && playable == Some(false)
+        {
+            unplayable.insert(uri.to_string());
+        }
+    }
 }
 
 /// An artist's monthly listeners in its `queryArtistOverview` answer.
@@ -659,6 +691,53 @@ async fn write_collection(
     anyhow::ensure!(
         response.status().is_success(),
         "Spotify did not accept pre-save (HTTP {}). Open the link again to check.",
+        response.status().as_u16()
+    );
+    Ok(())
+}
+
+/// Stores playback settings, such as the audio quality, for a Connect device,
+/// as the device menu in Spotify's apps does (#1630).
+pub async fn store_device_settings(
+    session: &Session,
+    http: &reqwest::Client,
+    settings: &serde_json::Value,
+) -> anyhow::Result<()> {
+    // Not sent by SpClient: this service answers 404 to the query it adds.
+    let endpoint = format!(
+        "{}/playback-settings/spotify.playbacksettings.PlaybackSettingsService/WriteDeviceValue",
+        session.spclient().base_url().await?
+    );
+    let login = session.login5().auth_token().await?;
+    let client_token = session.spclient().client_token().await?;
+    write_device_settings(
+        http,
+        &endpoint,
+        &login.access_token,
+        &client_token,
+        settings,
+    )
+    .await
+}
+
+async fn write_device_settings(
+    http: &reqwest::Client,
+    endpoint: &str,
+    bearer: &str,
+    client_token: &str,
+    settings: &serde_json::Value,
+) -> anyhow::Result<()> {
+    let response = http
+        .post(endpoint)
+        .bearer_auth(bearer)
+        .header("client-token", client_token)
+        .json(settings)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)?;
+    anyhow::ensure!(
+        response.status().is_success(),
+        "HTTP {}",
         response.status().as_u16()
     );
     Ok(())
@@ -1329,6 +1408,97 @@ fn audiobooks_in(response: &BatchedExtensionResponse) -> Vec<String> {
         }
     }
     audiobooks
+}
+
+/// Which of the given episode URIs only a podcast's paying subscribers can
+/// play, and this account does not subscribe to (#1361). librespot is refused
+/// their audio key. Spotify answers only for episodes behind a paywall, so
+/// an episode it does not answer for stays playable.
+pub async fn subscriber_only_episodes(
+    session: &Session,
+    uris: &[String],
+) -> anyhow::Result<Vec<String>> {
+    let request = episode_access_request(uris);
+    if request.entity_request.is_empty() {
+        return Ok(Vec::new());
+    }
+    let response = session.spclient().get_extended_metadata(request).await?;
+    Ok(subscriber_only_in(&response, uris))
+}
+
+fn episode_access_request(uris: &[String]) -> BatchedEntityRequest {
+    let mut request = BatchedEntityRequest::new();
+    for uri in uris
+        .iter()
+        .filter(|uri| uri.starts_with("spotify:episode:"))
+    {
+        request.entity_request.push(EntityRequest {
+            entity_uri: uri.clone(),
+            query: vec![ExtensionQuery {
+                extension_kind: EnumOrUnknown::new(ExtensionKind::EPISODE_ACCESS),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    }
+    request
+}
+
+/// The episodes among `asked` that a good answer locks. An answer that failed,
+/// is empty, does not parse, or names something else locks nothing.
+fn subscriber_only_in(response: &BatchedExtensionResponse, asked: &[String]) -> Vec<String> {
+    let mut locked = Vec::new();
+    for array in &response.extended_metadata {
+        if array.extension_kind.enum_value() != Ok(ExtensionKind::EPISODE_ACCESS)
+            || !matches!(array.header.provider_error_status, 0 | 200)
+        {
+            continue;
+        }
+        for data in &array.extension_data {
+            if !matches!(data.header.status_code, 0 | 200) {
+                continue;
+            }
+            if asked.contains(&data.entity_uri)
+                && data
+                    .extension_data
+                    .as_ref()
+                    .is_some_and(|any| locked_by_paywall(&any.value))
+            {
+                locked.push(data.entity_uri.clone());
+            }
+        }
+    }
+    locked
+}
+
+/// Reads Spotify's `spotify.podcast_paywalls.PodcastSubscription`, which
+/// librespot does not compile: `bool is_paywalled = 1; bool
+/// is_user_subscribed = 2;`. A message that does not parse leaves the
+/// episode playable.
+fn locked_by_paywall(bytes: &[u8]) -> bool {
+    use protobuf::rt::WireType;
+    let mut input = protobuf::CodedInputStream::from_bytes(bytes);
+    let mut paywalled = false;
+    let mut subscribed = false;
+    loop {
+        let tag = match input.read_raw_tag_or_eof() {
+            Ok(Some(tag)) => tag,
+            Ok(None) => break,
+            Err(_) => return false,
+        };
+        let read = match (tag >> 3, WireType::new(tag & 7)) {
+            // Field number zero is not valid protobuf.
+            (0, _) => return false,
+            (1, Some(WireType::Varint)) => input.read_bool().map(|value| paywalled = value),
+            (2, Some(WireType::Varint)) => input.read_bool().map(|value| subscribed = value),
+            (_, Some(wire_type)) => input.skip_field(wire_type),
+            (_, None) => return false,
+        };
+        if read.is_err() {
+            return false;
+        }
+    }
+    paywalled && !subscribed
 }
 
 /// What the profile view says about a user: their display name and avatar,
@@ -2560,6 +2730,23 @@ mod tests {
             super::play_counts_from(&serde_json::json!({}), &mut counts),
             0
         );
+    }
+
+    /// Only a row that says it cannot play is greyed out; a missing answer
+    /// leaves the song as it was.
+    #[test]
+    fn unplayable_album_songs_read_pathfinder_rows() {
+        let list = serde_json::json!({"items": [
+            {"track": {"uri": "spotify:track:a", "playability": {"playable": false, "reason": "COUNTRY_RESTRICTED"}}},
+            {"track": {"uri": "spotify:track:b", "playability": {"playable": true}}},
+            {"track": {"uri": "spotify:track:c"}},
+            {"track": {"uri": "spotify:episode:d", "playability": {"playable": false}}},
+            {"track": {"playability": {"playable": false}}},
+            {"uid": "no track"},
+        ]});
+        let mut unplayable = HashSet::new();
+        super::unplayable_from(&list, &mut unplayable);
+        assert_eq!(unplayable, HashSet::from(["spotify:track:a".to_string()]));
     }
 
     #[test]
@@ -3864,6 +4051,80 @@ mod tests {
         assert_eq!(request.entity_request[0].entity_uri, book);
     }
 
+    /// The bytes Spotify sent for a subscriber-only episode (#1361) lock
+    /// it. A subscriber, an episode outside the paywall, an episode Spotify
+    /// does not answer for, and a garbled answer all stay playable.
+    #[test]
+    fn only_paywalled_episodes_without_a_subscription_are_locked() {
+        // is_paywalled = true, field 5 = 1 (as sent by Spotify).
+        assert!(locked_by_paywall(&[0x08, 0x01, 0x28, 0x01]));
+        // ... and is_user_subscribed = true.
+        assert!(!locked_by_paywall(&[0x08, 0x01, 0x10, 0x01]));
+        assert!(!locked_by_paywall(&[0x08, 0x00]));
+        assert!(!locked_by_paywall(&[]));
+        assert!(!locked_by_paywall(&[0x08]));
+        assert!(!locked_by_paywall(&[0x08, 0x01, 0x00, 0x00]));
+
+        let locked = "spotify:episode:locked";
+        let answers = response([
+            answer(
+                ExtensionKind::EPISODE_ACCESS,
+                locked,
+                200,
+                Some(vec![0x08, 0x01, 0x28, 0x01]),
+            ),
+            answer(
+                ExtensionKind::EPISODE_ACCESS,
+                "spotify:episode:subscribed",
+                200,
+                Some(vec![0x08, 0x01, 0x10, 0x01]),
+            ),
+            answer(
+                ExtensionKind::EPISODE_ACCESS,
+                "spotify:episode:free",
+                404,
+                None,
+            ),
+            answer(
+                ExtensionKind::SHOW_V4,
+                "spotify:episode:odd",
+                200,
+                Some(vec![0x08, 0x01]),
+            ),
+        ]);
+        let asked: Vec<String> = ["locked", "subscribed", "free", "odd"]
+            .map(|id| format!("spotify:episode:{id}"))
+            .to_vec();
+        assert_eq!(
+            subscriber_only_in(&answers, &asked),
+            vec![locked.to_string()]
+        );
+        // Neither an answer nobody asked for nor an empty one locks anything.
+        assert!(subscriber_only_in(&answers, &asked[1..]).is_empty());
+        assert!(subscriber_only_in(&BatchedExtensionResponse::new(), &asked).is_empty());
+        let empty = [None, Some(Vec::new())]
+            .map(|bytes| answer(ExtensionKind::EPISODE_ACCESS, locked, 200, bytes));
+        assert!(subscriber_only_in(&response(empty), &asked).is_empty());
+
+        // A failed metadata provider locks nothing.
+        let mut failed = answer(
+            ExtensionKind::EPISODE_ACCESS,
+            locked,
+            200,
+            Some(vec![0x08, 0x01]),
+        );
+        failed.header.mut_or_insert_default().provider_error_status = 503;
+        assert!(subscriber_only_in(&response([failed]), &asked).is_empty());
+
+        let request = episode_access_request(&[locked.into(), "spotify:track:song".into()]);
+        assert_eq!(
+            request.entity_request.len(),
+            1,
+            "only episodes are asked about"
+        );
+        assert_eq!(request.entity_request[0].entity_uri, locked);
+    }
+
     fn asked(uris: &[&str]) -> BTreeSet<String> {
         let uris: Vec<_> = uris
             .iter()
@@ -4638,5 +4899,41 @@ mod tests {
         assert_eq!(friends[0].album_uri, None);
         assert_eq!(friends[1].context_name.as_deref(), Some("Mix"));
         assert!(friends_from_json(&serde_json::json!({})).is_empty());
+    }
+
+    /// The request spotatui found the service to take: a JSON body, both
+    /// tokens, and nothing added to the address (#1630).
+    #[tokio::test]
+    async fn device_settings_are_sent_as_the_service_takes_them() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let settings = serde_json::json!({"device_descriptor": {"device_id": "own"}});
+        for (status, stored) in [("200 OK", true), ("404 Not Found", false)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}/write", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"}}") {
+                    let mut chunk = [0; 1024];
+                    let read = stream.read(&mut chunk).await.unwrap();
+                    assert_ne!(read, 0);
+                    request.extend_from_slice(&chunk[..read]);
+                }
+                let answer =
+                    format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                stream.write_all(answer.as_bytes()).await.unwrap();
+                String::from_utf8(request).unwrap()
+            });
+            let http = crate::http::build_collection_client(&Default::default()).unwrap();
+            let result =
+                write_device_settings(&http, &endpoint, "bearer", "client", &settings).await;
+            assert_eq!(result.is_ok(), stored, "{result:?}");
+            let request = server.await.unwrap();
+            assert!(request.starts_with("POST /write HTTP/1.1\r\n"), "{request}");
+            assert!(request.contains("authorization: Bearer bearer\r\n"));
+            assert!(request.contains("client-token: client\r\n"));
+            assert!(request.contains("content-type: application/json\r\n"));
+            assert!(request.ends_with(&settings.to_string()));
+        }
     }
 }
