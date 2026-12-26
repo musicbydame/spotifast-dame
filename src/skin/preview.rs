@@ -70,6 +70,10 @@ fn wait_for_pictures(images: &mut Images, until: Instant) {
 }
 
 /// A skin's first view once it has settled with this deck.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "only the macOS widget gallery moves a still on")
+)]
 pub(crate) struct Still {
     runtime: Runtime,
     key: u32,
@@ -78,6 +82,10 @@ pub(crate) struct Still {
     pub size: (u32, u32),
 }
 
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "only the macOS widget gallery moves a still on")
+)]
 impl Still {
     pub fn view(&self) -> Option<&ViewState> {
         Some(&self.runtime.view(self.key)?.state)
