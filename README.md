@@ -69,6 +69,10 @@ again** if that does not work. **Settings → Spotify Soloist → Spotify access
 connects the separate Spotify session for Made for you, listening activity and
 Spotify lyrics without changing players.
 
+On Soloist, picking a song in **Liked Songs** starts it as soon as its row
+loads. With Shuffle on, Soloist shuffles the songs already loaded while
+Spotifast loads the rest for your next play.
+
 ## Your music, on your desktop
 
 | Feature | What you can do |

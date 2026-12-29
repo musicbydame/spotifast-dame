@@ -209,15 +209,17 @@ restarts the player, as described under Setup.
 Starting a collection at a chosen row goes
 through the existing Spotify playback request, retaining its context and
 position; it does not skip through earlier songs or shorten the playlist.
-Liked Songs is the exception: Soloist cannot load it as a context, so
-when Liked Songs starts on Soloist, Spotifast hands it the songs as a list,
-starting on the chosen song even with shuffle on. With shuffle off, it starts
-as soon as the first song and at least 20 songs after it have loaded, and the
-list holds the songs loaded around it. More pages load behind the song for the
-next play. With shuffle on, Spotifast waits for every page to load, so the
-songs can come from all of Liked Songs. A list holds up to 1,500 songs: the
-ones from the chosen song on, or with shuffle on, songs drawn from the whole
-library. With shuffle on, Spotifast sends the start request first and enables
+Soloist needs **Liked Songs** as a list of up to 1,500 songs. When you
+pick a song, Spotifast sends it as soon as its row loads. With Shuffle on,
+the list draws from all the songs already loaded. With Shuffle off, it
+keeps the consecutive songs loaded around your choice. More pages load
+in the background for the next play. They don't change the current list.
+
+If you start Liked Songs without picking a song, Shuffle waits for every
+page so the first song can come from anywhere in your library. In order,
+playback starts once the first 21 songs or the whole list have loaded.
+
+With Shuffle on, Spotifast sends the start request first and enables
 shuffle afterwards, so starting the list does not reset shuffle to off; the
 chosen song remains the starting song. Spotify then reports no context for
 that play, and the list stops at its end. A play still waiting for its songs
